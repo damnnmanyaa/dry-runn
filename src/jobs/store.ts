@@ -1,0 +1,74 @@
+import { randomUUID } from "node:crypto";
+import type { Job, JobId } from "./types.js";
+
+export const MAX_LOG_LINES = 200;
+export const MAX_LOG_LINE_LENGTH = 2_000;
+
+export class JobNotFoundError extends Error {
+	constructor(id: JobId) {
+		super(`job ${id} not found`);
+		this.name = "JobNotFoundError";
+	}
+}
+
+export interface CreateJobInput {
+	repoUrl: string;
+}
+
+export type JobUpdate = Partial<
+	Pick<Job, "lifecycle" | "outcome" | "expiresAt" | "report">
+>;
+
+export class InMemoryJobStore {
+	private readonly jobs = new Map<JobId, Job>();
+
+	create(input: CreateJobInput): Job {
+		const now = new Date().toISOString();
+		const job: Job = {
+			id: randomUUID(),
+			repoUrl: input.repoUrl,
+			lifecycle: "QUEUED",
+			outcome: null,
+			createdAt: now,
+			updatedAt: now,
+			expiresAt: null,
+			report: null,
+		};
+		this.jobs.set(job.id, job);
+		return structuredClone(job);
+	}
+
+	get(id: JobId): Job {
+		const job = this.jobs.get(id);
+		if (!job) throw new JobNotFoundError(id);
+		return structuredClone(job);
+	}
+
+	update(id: JobId, changes: JobUpdate): Job {
+		const job = this.jobs.get(id);
+		if (!job) throw new JobNotFoundError(id);
+		Object.assign(job, changes, { updatedAt: new Date().toISOString() });
+		return structuredClone(job);
+	}
+
+	appendLog(id: JobId, line: string): Job {
+		const job = this.jobs.get(id);
+		if (!job) throw new JobNotFoundError(id);
+		if (!job.report)
+			throw new Error(`job ${id} has no report to append logs to`);
+		const bounded =
+			line.length > MAX_LOG_LINE_LENGTH
+				? `${line.slice(0, MAX_LOG_LINE_LENGTH)}…`
+				: line;
+		job.report.logs.push(bounded);
+		if (job.report.logs.length > MAX_LOG_LINES) {
+			job.report.logs.splice(0, job.report.logs.length - MAX_LOG_LINES);
+		}
+		job.updatedAt = new Date().toISOString();
+		return structuredClone(job);
+	}
+
+	list(): Job[] {
+		return [...this.jobs.values()].map((job) => structuredClone(job));
+	}
+}
