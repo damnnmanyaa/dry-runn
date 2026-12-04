@@ -1,6 +1,6 @@
-# Any Repo Preview
+# Dry-runn
 
-Any Repo Preview helps you understand a public GitHub repository before you spend time setting it up locally. You give it a repository URL. The intended service clones the default branch into a hosted, disposable sandbox, detects and tries the setup commands, and returns a report: what the repository is, what was attempted, and an estimate of the RAM a local setup needs.
+Dry-runn helps you understand a public GitHub repository before you spend time setting it up locally. You give it a repository URL. The intended service clones the default branch into a hosted, disposable sandbox, detects and tries the setup commands, and returns a report: what the repository is, what was attempted, and an estimate of the RAM a local setup needs.
 
 The main product will be an MCP server that an agent can call from your existing tool. The website is a thin client of the same API and result model.
 
