@@ -117,6 +117,17 @@ describe("API", () => {
 		expect((await fetch(`${base}/jobs/missing`)).status).toBe(404);
 	});
 
+	it("serves the website and nothing else from web/", async () => {
+		const { base } = await startTestApp();
+		const page = await fetch(`${base}/`);
+		expect(page.status).toBe(200);
+		expect(page.headers.get("content-type")).toContain("text/html");
+		expect(await page.text()).toContain("Any Repo Preview");
+		expect((await fetch(`${base}/app.js`)).status).toBe(200);
+		expect((await fetch(`${base}/style.css`)).status).toBe(200);
+		expect((await fetch(`${base}/index.html`)).status).toBe(404);
+	});
+
 	it("keeps the health endpoint", async () => {
 		const { base } = await startTestApp();
 		expect(await (await fetch(`${base}/health`)).json()).toEqual({

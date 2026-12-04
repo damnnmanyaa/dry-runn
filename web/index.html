@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Any Repo Preview</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Any Repo Preview</h1>
+        <p>Inspect a public GitHub repository before setting it up locally.</p>
+        <p class="notice">Stub build: no repository is cloned and no code runs. Results are placeholders.</p>
+      </header>
+
+      <form id="repo-form" autocomplete="off">
+        <label for="repo-url">Public GitHub repository URL</label>
+        <div class="row">
+          <input id="repo-url" name="repoUrl" type="url" placeholder="https://github.com/owner/repo" required />
+          <button type="submit">Preview repo</button>
+        </div>
+        <p id="form-error" class="error" hidden></p>
+      </form>
+
+      <section id="status" hidden aria-live="polite">
+        <h2>Job <code id="job-id"></code></h2>
+        <p>Lifecycle: <span id="lifecycle" class="badge"></span></p>
+        <p>Outcome: <span id="outcome" class="badge"></span></p>
+      </section>
+
+      <section id="result" hidden>
+        <h2>Result</h2>
+        <p id="summary" class="summary"></p>
+
+        <h3>Repository</h3>
+        <dl id="repository"></dl>
+
+        <h3>Description</h3>
+        <p id="description"></p>
+
+        <h3>Detected commands</h3>
+        <ul id="detected"></ul>
+
+        <h3>Executed commands</h3>
+        <table id="executed">
+          <thead><tr><th>Phase</th><th>Command</th><th>Status</th><th>Exit code</th></tr></thead>
+          <tbody></tbody>
+        </table>
+
+        <h3>RAM</h3>
+        <dl id="ram"></dl>
+
+        <h3>Logs</h3>
+        <pre id="logs"></pre>
+
+        <h3>Errors</h3>
+        <ul id="errors"></ul>
+      </section>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

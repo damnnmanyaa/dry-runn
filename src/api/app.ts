@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
 	createServer,
 	type IncomingMessage,
@@ -13,12 +14,26 @@ export interface AppDependencies {
 	provider: SandboxProvider;
 }
 
+const STATIC_FILES: Record<string, { path: string; type: string }> = {
+	"/": { path: "index.html", type: "text/html; charset=utf-8" },
+	"/style.css": { path: "style.css", type: "text/css; charset=utf-8" },
+	"/app.js": { path: "app.js", type: "text/javascript; charset=utf-8" },
+};
+const WEB_DIR = new URL("../../web/", import.meta.url);
+
 export function createApp(deps: AppDependencies): Server {
 	const services: JobServices = { store: deps.store, provider: deps.provider };
 	return createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter(Boolean);
 		try {
+			if (req.method === "GET" && url.pathname in STATIC_FILES) {
+				const file = STATIC_FILES[url.pathname];
+				if (!file) return send(res, 404, { error: "not found" });
+				const body = await readFile(new URL(file.path, WEB_DIR));
+				res.writeHead(200, { "content-type": file.type });
+				return res.end(body);
+			}
 			if (req.method === "GET" && url.pathname === "/health") {
 				return send(res, 200, { status: "ok" });
 			}
