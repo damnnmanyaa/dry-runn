@@ -1,15 +1,12 @@
-import { createServer } from "node:http";
+import { createApp } from "./api/app.js";
+import { InMemoryJobStore } from "./jobs/store.js";
+import { StubSandboxProvider } from "./sandbox/stub.js";
 
 const port = Number(process.env.PORT ?? 3000);
 
-createServer((req, res) => {
-	if (req.url === "/health") {
-		res.writeHead(200, { "content-type": "application/json" });
-		res.end(JSON.stringify({ status: "ok" }));
-		return;
-	}
-	res.writeHead(404, { "content-type": "application/json" });
-	res.end(JSON.stringify({ error: "not found" }));
+createApp({
+	store: new InMemoryJobStore(),
+	provider: new StubSandboxProvider(),
 }).listen(port, () => {
 	console.log(`any-repo-preview listening on http://localhost:${port}`);
 });
