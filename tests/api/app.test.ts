@@ -5,12 +5,15 @@ import { createApp } from "../../src/api/app.js";
 import { parseGitHubRepoUrl } from "../../src/api/jobs.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
-import { StubSandboxProvider } from "../../src/sandbox/stub.js";
+import {
+	type FakeRepoOptions,
+	FakeSandboxProvider,
+} from "../helpers/fake-provider.js";
 
 const servers: ReturnType<typeof createApp>[] = [];
 
-async function startTestApp() {
-	const provider = new StubSandboxProvider();
+async function startTestApp(options: FakeRepoOptions = {}) {
+	const provider = new FakeSandboxProvider(options);
 	const server = createApp({ store: new InMemoryJobStore(), provider });
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
@@ -19,14 +22,43 @@ async function startTestApp() {
 	return { base: `http://127.0.0.1:${port}`, provider };
 }
 
+async function submit(
+	base: string,
+	repoUrl = "https://github.com/owner/repo",
+): Promise<Job> {
+	const res = await fetch(`${base}/jobs`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ repoUrl }),
+	});
+	expect(res.status).toBe(202);
+	return (await res.json()) as Job;
+}
+
 async function waitForDone(base: string, id: string): Promise<Job> {
-	for (let i = 0; i < 100; i += 1) {
+	for (let i = 0; i < 200; i += 1) {
 		const job = (await (await fetch(`${base}/jobs/${id}`)).json()) as Job;
 		if (job.lifecycle === "DONE") return job;
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 	throw new Error("job did not finish");
 }
+
+async function result(base: string, id: string): Promise<JobReport> {
+	const res = await fetch(`${base}/jobs/${id}/result`);
+	expect(res.status).toBe(200);
+	return (await res.json()) as JobReport;
+}
+
+const npmRepo: FakeRepoOptions = {
+	files: {
+		"package.json": JSON.stringify({
+			scripts: { build: "tsc", start: "node dist/index.js" },
+		}),
+		"package-lock.json": "{}",
+		"src/index.ts": "export {};\n",
+	},
+};
 
 afterEach(async () => {
 	await Promise.all(
@@ -44,7 +76,7 @@ describe("parseGitHubRepoUrl", () => {
 		});
 	});
 
-	it("rejects other hosts and non-repository paths", () => {
+	it("rejects other hosts, extra paths and unsafe characters", () => {
 		expect(() => parseGitHubRepoUrl("https://gitlab.com/o/r")).toThrow(
 			/github\.com/,
 		);
@@ -54,19 +86,16 @@ describe("parseGitHubRepoUrl", () => {
 		expect(() =>
 			parseGitHubRepoUrl("https://github.com/o/r/tree/main"),
 		).toThrow(/OWNER\/REPO/);
+		expect(() => parseGitHubRepoUrl("https://github.com/o/r;rm -rf /")).toThrow(
+			/not allowed/,
+		);
 	});
 });
 
 describe("API", () => {
 	it("starts a job and returns it QUEUED", async () => {
-		const { base } = await startTestApp();
-		const res = await fetch(`${base}/jobs`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
-		});
-		expect(res.status).toBe(202);
-		const job = (await res.json()) as Job;
+		const { base } = await startTestApp(npmRepo);
+		const job = await submit(base);
 		expect(job.lifecycle).toBe("QUEUED");
 		expect(job.outcome).toBeNull();
 	});
@@ -87,34 +116,128 @@ describe("API", () => {
 		}
 	});
 
-	it("runs the stub job to DONE and returns a clearly labelled stub result", async () => {
-		const { base, provider } = await startTestApp();
-		const started = (await (
-			await fetch(`${base}/jobs`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
-			})
-		).json()) as Job;
-
-		const before = await fetch(`${base}/jobs/${started.id}/result`);
-		expect([200, 404]).toContain(before.status);
-
+	it("clones, detects, installs and builds an npm repo", async () => {
+		const { base, provider } = await startTestApp(npmRepo);
+		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
-		expect(done.outcome).toBe("SUCCESS");
 
-		const report = (await (
-			await fetch(`${base}/jobs/${started.id}/result`)
-		).json()) as JobReport;
-		expect(report.summary).toMatch(/^Stub result/);
-		expect(report.setupRam?.caveat).toMatch(/stub/);
-		expect(report.executedCommands).toHaveLength(5);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.repository).toEqual({
+			url: "https://github.com/owner/repo",
+			defaultBranch: "main",
+			commitSha: "abc1234def",
+			projectType: "node",
+		});
+		expect(report.detectedCommands).toEqual([
+			"npm ci",
+			"npm run build",
+			"npm start",
+		]);
+		expect(report.executedCommands).toEqual([
+			{
+				phase: "CLONING",
+				command: "git clone --depth 1 <repo>",
+				status: "succeeded",
+				exitCode: 0,
+			},
+			{
+				phase: "INSTALLING",
+				command: "npm ci",
+				status: "succeeded",
+				exitCode: 0,
+			},
+			{
+				phase: "BUILDING",
+				command: "npm run build",
+				status: "succeeded",
+				exitCode: 0,
+			},
+		]);
+		expect(report.summary).toContain("Setup completed");
+		expect(report.logs.length).toBeGreaterThan(0);
+		expect(provider.liveCount()).toBe(0);
+		expect(
+			provider.execCalls.some(
+				(call) =>
+					call.includes("dogfooding") === false &&
+					call.includes("git clone --depth 1 https://github.com/owner/repo ."),
+			),
+		).toBe(true);
+	});
+
+	it("reports a failed install with a partial report and no leftover sandbox", async () => {
+		const { base, provider } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "npm ci": 1 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+
+		expect(done.outcome).toBe("FAILED");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain("install");
+		expect(report.repository.commitSha).toBe("abc1234def");
+		expect(report.detectedCommands).toContain("npm ci");
+		expect(report.executedCommands.at(-1)).toMatchObject({
+			phase: "INSTALLING",
+			status: "failed",
+			exitCode: 1,
+		});
 		expect(provider.liveCount()).toBe(0);
 	});
 
-	it("returns 404 for an unknown job", async () => {
-		const { base } = await startTestApp();
-		expect((await fetch(`${base}/jobs/missing`)).status).toBe(404);
+	it("maps a command timeout to TIMED_OUT", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "npm ci": 124 },
+		});
+		const started = await submit(base);
+		expect((await waitForDone(base, started.id)).outcome).toBe("TIMED_OUT");
+	});
+
+	it("maps an out-of-memory exit to LIMIT_REACHED", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "npm run build": 137 },
+		});
+		const started = await submit(base);
+		expect((await waitForDone(base, started.id)).outcome).toBe("LIMIT_REACHED");
+	});
+
+	it("reports a clone failure without detecting anything", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "git clone": 128 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("FAILED");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain("Cloning");
+		expect(report.detectedCommands).toEqual([]);
+	});
+
+	it("returns PARTIAL for a repository it cannot detect", async () => {
+		const { base } = await startTestApp({ files: { "README.md": "hello\n" } });
+		const started = await submit(base);
+		expect((await waitForDone(base, started.id)).outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain("not attempted");
+		expect(report.logs.some((line) => line.startsWith("detection:"))).toBe(
+			true,
+		);
+	});
+
+	it("returns SUCCESS for a static site with no build", async () => {
+		const { base } = await startTestApp({
+			files: { "index.html": "<h1>hi</h1>\n" },
+		});
+		const started = await submit(base);
+		expect((await waitForDone(base, started.id)).outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain("Static site");
+		expect(report.repository.projectType).toBe("static");
 	});
 
 	it("serves the website and nothing else from web/", async () => {
@@ -126,6 +249,11 @@ describe("API", () => {
 		expect((await fetch(`${base}/app.js`)).status).toBe(200);
 		expect((await fetch(`${base}/style.css`)).status).toBe(200);
 		expect((await fetch(`${base}/index.html`)).status).toBe(404);
+	});
+
+	it("returns 404 for an unknown job", async () => {
+		const { base } = await startTestApp();
+		expect((await fetch(`${base}/jobs/missing`)).status).toBe(404);
 	});
 
 	it("keeps the health endpoint", async () => {

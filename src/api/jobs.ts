@@ -1,6 +1,13 @@
+import { detectSetup } from "../detect/detect.js";
+import type { DetectionInput, SetupPlan } from "../detect/types.js";
+import type { JobOutcome } from "../jobs/lifecycle.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
 import type { CommandStep, Job, JobId, JobReport } from "../jobs/types.js";
-import type { SandboxHandle, SandboxProvider } from "../sandbox/provider.js";
+import type {
+	ExecResult,
+	SandboxHandle,
+	SandboxProvider,
+} from "../sandbox/provider.js";
 
 export interface JobServices {
 	store: InMemoryJobStore;
@@ -11,6 +18,14 @@ export interface StartJobInput {
 	repoUrl: string;
 }
 
+const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
+const LOG_TAIL_LINES = 40;
+const TIMEOUT_EXIT_CODE = 124;
+const OOM_EXIT_CODE = 137;
+
+const LIST_FILES =
+	"find . -type f -not -path './.git/*' -not -path './node_modules/*' | sed 's|^\\./||' | head -n 2000";
+
 export function parseGitHubRepoUrl(repoUrl: string): {
 	owner: string;
 	repo: string;
@@ -20,76 +35,130 @@ export function parseGitHubRepoUrl(repoUrl: string): {
 		throw new Error("repoUrl must be an https://github.com URL");
 	}
 	const [owner, repo, ...rest] = url.pathname.split("/").filter(Boolean);
-	if (!owner || !repo || rest.length > 0) {
+	const name = repo?.replace(/\.git$/, "");
+	if (!owner || !name || rest.length > 0) {
 		throw new Error("repoUrl must look like https://github.com/OWNER/REPO");
 	}
-	return { owner, repo: repo.replace(/\.git$/, "") };
+	if (!OWNER_REPO.test(owner) || !OWNER_REPO.test(name)) {
+		throw new Error(
+			"repoUrl contains characters that are not allowed in a GitHub owner or repository name",
+		);
+	}
+	return { owner, repo: name };
 }
 
-const STUB_STEPS: { phase: CommandStep["phase"]; command: string }[] = [
-	{ phase: "CLONING", command: "git clone --depth 1 <repo>" },
-	{ phase: "DETECTING", command: "inspect repository files" },
-	{ phase: "INSTALLING", command: "npm install" },
-	{ phase: "BUILDING", command: "npm run build" },
-	{ phase: "RUNNING", command: "npm start" },
-];
-
 export function startJob(services: JobServices, input: StartJobInput): Job {
-	const { owner, repo } = parseGitHubRepoUrl(input.repoUrl);
+	parseGitHubRepoUrl(input.repoUrl);
 	const job = services.store.create({ repoUrl: input.repoUrl });
-	void runStubJob(services, job.id, owner, repo);
+	void runJob(services, job.id);
 	return job;
 }
 
-async function runStubJob(
-	services: JobServices,
-	id: JobId,
-	owner: string,
-	repo: string,
-): Promise<void> {
+async function runJob(services: JobServices, id: JobId): Promise<void> {
 	const { store, provider } = services;
 	const repoUrl = store.get(id).repoUrl;
-	store.update(id, { lifecycle: "CLONING", report: emptyReport(repoUrl) });
-
 	const steps: CommandStep[] = [];
 	let sandbox: SandboxHandle | undefined;
+
+	store.update(id, { lifecycle: "CLONING", report: emptyReport(repoUrl) });
+
+	const currentReport = (): JobReport =>
+		store.get(id).report ?? emptyReport(repoUrl);
+	const finish = (
+		outcome: JobOutcome,
+		patch: Partial<JobReport> & { summary: string },
+	): void => {
+		store.update(id, {
+			lifecycle: "DONE",
+			outcome,
+			report: { ...currentReport(), executedCommands: steps, ...patch },
+		});
+	};
+
 	try {
 		sandbox = await provider.create({ repoUrl });
-		for (const step of STUB_STEPS) {
-			store.update(id, { lifecycle: step.phase });
-			const result = await provider.exec(sandbox, step.command);
-			steps.push({ ...step, status: "succeeded", exitCode: result.exitCode });
-			store.appendLog(id, result.stdout.trimEnd());
+
+		store.update(id, { lifecycle: "CLONING" });
+		const clone = await execStep(
+			provider,
+			sandbox,
+			"CLONING",
+			"git clone --depth 1 <repo>",
+			`git clone --depth 1 ${repoUrl} .`,
+			steps,
+			store,
+			id,
+		);
+		if (clone.exitCode !== 0) {
+			finish(outcomeFor(clone.exitCode), {
+				summary: `Cloning the repository failed (exit ${clone.exitCode}).`,
+			});
+			return;
 		}
-		store.update(id, {
-			lifecycle: "DONE",
-			outcome: "SUCCESS",
-			report: {
-				repository: { ...stubRepository(repoUrl), projectType: "stub" },
-				description: {
-					text: `Stub description for ${owner}/${repo}.`,
-					sourceBasis: "metadata",
-				},
-				detectedCommands: STUB_STEPS.map((step) => step.command),
-				executedCommands: steps,
-				setupRam: {
-					value: 0,
-					unit: "bytes",
-					method: "stub",
-					caveat: "stub: not measured",
-				},
-				runtimeRam: null,
-				summary: `Stub result: no sandbox was run for ${owner}/${repo}.`,
-				logs: store.get(id).report?.logs ?? [],
-				errors: [],
-			},
+
+		const revision = await provider.exec(
+			sandbox,
+			"git rev-parse HEAD && git rev-parse --abbrev-ref HEAD",
+		);
+		const [commitSha = "unknown", branch = "unknown"] = revision.stdout
+			.trim()
+			.split("\n")
+			.map((line) => line.trim());
+		logTail(store, id, revision.stdout);
+
+		store.update(id, { lifecycle: "DETECTING" });
+		const plan = detectSetup(await inspectRepository(provider, sandbox));
+		if (plan.reason) store.appendLog(id, `detection: ${plan.reason}`);
+		for (const note of plan.notes) store.appendLog(id, `detection: ${note}`);
+
+		const repository = {
+			url: repoUrl,
+			defaultBranch: branch,
+			commitSha,
+			projectType: plan.kind === "unsupported" ? null : plan.kind,
+		};
+
+		if (plan.kind === "unsupported") {
+			finish("PARTIAL", {
+				summary: `Setup was not attempted: ${plan.reason}.`,
+				repository,
+				detectedCommands: [],
+			});
+			return;
+		}
+
+		for (const step of commandSteps(plan)) {
+			store.update(id, { lifecycle: step.phase });
+			const result = await execStep(
+				provider,
+				sandbox,
+				step.phase,
+				step.command,
+				step.command,
+				steps,
+				store,
+				id,
+			);
+			if (result.exitCode !== 0) {
+				finish(outcomeFor(result.exitCode), {
+					summary: `Setup failed during ${step.phase.toLowerCase()}: \`${step.command}\` exited ${result.exitCode}.`,
+					repository,
+					detectedCommands: detectedCommands(plan),
+				});
+				return;
+			}
+		}
+
+		finish("SUCCESS", {
+			summary: successSummary(plan),
+			repository,
+			detectedCommands: detectedCommands(plan),
 		});
 	} catch (error) {
-		const errors = [error instanceof Error ? error.message : String(error)];
-		store.update(id, {
-			lifecycle: "DONE",
-			outcome: "FAILED",
-			report: { ...emptyReport(repoUrl), executedCommands: steps, errors },
+		const message = error instanceof Error ? error.message : String(error);
+		finish("FAILED", {
+			summary: `Setup failed: ${message}.`,
+			errors: [message],
 		});
 	} finally {
 		if (sandbox) {
@@ -98,24 +167,103 @@ async function runStubJob(
 	}
 }
 
-function stubRepository(url: string): JobReport["repository"] {
-	return {
-		url,
-		defaultBranch: "unknown (stub)",
-		commitSha: "unknown (stub)",
-		projectType: null,
-	};
+async function execStep(
+	provider: SandboxProvider,
+	sandbox: SandboxHandle,
+	phase: CommandStep["phase"],
+	label: string,
+	command: string,
+	steps: CommandStep[],
+	store: InMemoryJobStore,
+	id: JobId,
+): Promise<ExecResult> {
+	const result = await provider.exec(sandbox, command);
+	steps.push({
+		phase,
+		command: label,
+		status: exitStatus(result.exitCode),
+		exitCode: result.exitCode,
+	});
+	logTail(store, id, `${result.stdout}${result.stderr}`);
+	return result;
+}
+
+async function inspectRepository(
+	provider: SandboxProvider,
+	sandbox: SandboxHandle,
+): Promise<DetectionInput> {
+	const listing = await provider.exec(sandbox, LIST_FILES);
+	const paths = listing.stdout
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	let packageJson: string | null = null;
+	if (paths.includes("package.json")) {
+		const file = await provider.exec(sandbox, "cat package.json");
+		if (file.exitCode === 0) packageJson = file.stdout;
+	}
+	return { paths, packageJson };
+}
+
+type PlannedStep = { phase: "INSTALLING" | "BUILDING"; command: string };
+
+function commandSteps(plan: SetupPlan): PlannedStep[] {
+	const steps: PlannedStep[] = [];
+	if (plan.commands.install)
+		steps.push({ phase: "INSTALLING", command: plan.commands.install });
+	if (plan.commands.build)
+		steps.push({ phase: "BUILDING", command: plan.commands.build });
+	return steps;
+}
+
+function detectedCommands(plan: SetupPlan): string[] {
+	return [plan.commands.install, plan.commands.build, plan.commands.run].filter(
+		(command): command is string => command !== null,
+	);
+}
+
+function successSummary(plan: SetupPlan): string {
+	if (plan.kind === "static") {
+		return "Static site detected; there was nothing to install or build.";
+	}
+	const ran = commandSteps(plan).map((step) => step.command);
+	const summary = `Setup completed: ${ran.join(", ")}.`;
+	if (plan.commands.run) {
+		return `${summary} The run command \`${plan.commands.run}\` was detected but not started; serving and preview come later.`;
+	}
+	return summary;
+}
+
+function outcomeFor(exitCode: number): JobOutcome {
+	if (exitCode === TIMEOUT_EXIT_CODE) return "TIMED_OUT";
+	if (exitCode === OOM_EXIT_CODE) return "LIMIT_REACHED";
+	return "FAILED";
+}
+
+function exitStatus(exitCode: number): CommandStep["status"] {
+	return exitCode === 0 ? "succeeded" : "failed";
+}
+
+function logTail(store: InMemoryJobStore, id: JobId, output: string): void {
+	const lines = output.split("\n").map((line) => line.trimEnd());
+	while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+	for (const line of lines.slice(-LOG_TAIL_LINES)) store.appendLog(id, line);
 }
 
 function emptyReport(repoUrl: string): JobReport {
 	return {
-		repository: stubRepository(repoUrl),
+		repository: {
+			url: repoUrl,
+			defaultBranch: "unknown",
+			commitSha: "unknown",
+			projectType: null,
+		},
 		description: null,
 		detectedCommands: [],
 		executedCommands: [],
 		setupRam: null,
 		runtimeRam: null,
-		summary: "Stub result: the job has not finished.",
+		summary: "The job has not finished.",
 		logs: [],
 		errors: [],
 	};
