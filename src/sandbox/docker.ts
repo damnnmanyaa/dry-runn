@@ -1,0 +1,220 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import Docker from "dockerode";
+import { demuxDockerStream } from "./docker-stream.js";
+import type {
+	CreateSandboxInput,
+	ExecResult,
+	ExposedPort,
+	SandboxHandle,
+	SandboxProvider,
+	SandboxStats,
+} from "./provider.js";
+
+export const DEVELOPMENT_SANDBOX = {
+	image: "any-repo-preview-sandbox:dev",
+	memoryBytes: 4 * 1024 ** 3,
+	cpus: 2,
+	timeoutMs: 10 * 60 * 1000,
+	calibrated: false,
+} as const;
+
+const WORKDIR = "/workspace";
+const KILLED_EXIT_CODE = 124;
+
+export interface ExecSession {
+	start(options: {
+		hijack: boolean;
+		stdin: boolean;
+	}): Promise<NodeJS.ReadableStream>;
+	inspect(): Promise<{ ExitCode: number | null }>;
+}
+
+export interface ContainerLike {
+	id: string;
+	start(): Promise<unknown>;
+	exec(options: {
+		Cmd: string[];
+		WorkingDir?: string;
+		AttachStdout?: boolean;
+		AttachStderr?: boolean;
+		Tty?: boolean;
+	}): Promise<ExecSession>;
+	stats(options: { stream: boolean }): Promise<unknown>;
+	inspect(): Promise<unknown>;
+	remove(options?: { force?: boolean }): Promise<unknown>;
+}
+
+export interface DockerClientLike {
+	createContainer(options: unknown): Promise<ContainerLike>;
+}
+
+export interface DockerSandboxOptions {
+	client?: DockerClientLike;
+	image?: string;
+	memoryBytes?: number;
+	cpus?: number;
+	timeoutMs?: number;
+	publishedPorts?: number[];
+}
+
+export class DockerSandboxProvider implements SandboxProvider {
+	private readonly client: DockerClientLike;
+	private readonly image: string;
+	private readonly memoryBytes: number;
+	private readonly cpus: number;
+	private readonly timeoutMs: number;
+	private readonly publishedPorts: number[];
+	private readonly containers = new Map<string, ContainerLike>();
+
+	constructor(options: DockerSandboxOptions = {}) {
+		this.client =
+			options.client ?? (createDockerClient() as unknown as DockerClientLike);
+		this.image = options.image ?? DEVELOPMENT_SANDBOX.image;
+		this.memoryBytes = options.memoryBytes ?? DEVELOPMENT_SANDBOX.memoryBytes;
+		this.cpus = options.cpus ?? DEVELOPMENT_SANDBOX.cpus;
+		this.timeoutMs = options.timeoutMs ?? DEVELOPMENT_SANDBOX.timeoutMs;
+		this.publishedPorts = options.publishedPorts ?? [];
+	}
+
+	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
+		const exposed: Record<string, object> = {};
+		const bindings: Record<string, { HostPort: string }[]> = {};
+		for (const port of this.publishedPorts) {
+			exposed[`${port}/tcp`] = {};
+			bindings[`${port}/tcp`] = [{ HostPort: "" }];
+		}
+		const container = await this.client.createContainer({
+			Image: this.image,
+			Cmd: ["sleep", "infinity"],
+			WorkingDir: WORKDIR,
+			Tty: false,
+			AttachStdout: false,
+			AttachStderr: false,
+			AttachStdin: false,
+			OpenStdin: false,
+			Labels: { "any-repo-preview.repo": input.repoUrl },
+			ExposedPorts: exposed,
+			HostConfig: {
+				Memory: this.memoryBytes,
+				NanoCpus: this.cpus * 1e9,
+				Privileged: false,
+				AutoRemove: false,
+				NetworkMode: "bridge",
+				PortBindings: bindings,
+			},
+		});
+		await container.start();
+		this.containers.set(container.id, container);
+		return { id: container.id };
+	}
+
+	async exec(sandbox: SandboxHandle, command: string): Promise<ExecResult> {
+		const container = this.require(sandbox);
+		const started = performance.now();
+		const session = await container.exec({
+			Cmd: ["sh", "-lc", command],
+			WorkingDir: WORKDIR,
+			AttachStdout: true,
+			AttachStderr: true,
+			Tty: false,
+		});
+		const stream = await session.start({ hijack: true, stdin: false });
+		const { buffer, timedOut } = await collectWithTimeout(
+			stream,
+			this.timeoutMs,
+		);
+		const output = demuxDockerStream(buffer);
+		const inspect = await session.inspect();
+		return {
+			exitCode: timedOut ? KILLED_EXIT_CODE : (inspect.ExitCode ?? -1),
+			stdout: output.stdout,
+			stderr: timedOut
+				? `${output.stderr}timed out after ${this.timeoutMs} ms\n`
+				: output.stderr,
+			durationMs: Math.round(performance.now() - started),
+		};
+	}
+
+	async stats(sandbox: SandboxHandle): Promise<SandboxStats> {
+		const container = this.require(sandbox);
+		const stats = (await container.stats({ stream: false })) as {
+			memory_stats?: { max_usage?: number; usage?: number };
+		};
+		const peak =
+			stats.memory_stats?.max_usage ?? stats.memory_stats?.usage ?? null;
+		return { peakMemoryBytes: typeof peak === "number" ? peak : null };
+	}
+
+	async exposePort(sandbox: SandboxHandle, port: number): Promise<ExposedPort> {
+		const container = this.require(sandbox);
+		const info = (await container.inspect()) as {
+			NetworkSettings?: {
+				Ports?: Record<string, { HostPort?: string }[] | null>;
+			};
+		};
+		const binding = info.NetworkSettings?.Ports?.[`${port}/tcp`]?.[0]?.HostPort;
+		if (!binding) {
+			throw new Error(
+				`port ${port} is not published for sandbox ${sandbox.id}; pass it in publishedPorts when creating the provider`,
+			);
+		}
+		return { port, url: `http://127.0.0.1:${binding}`, expiresAt: null };
+	}
+
+	async destroy(sandbox: SandboxHandle): Promise<void> {
+		const container = this.containers.get(sandbox.id);
+		if (!container) return;
+		this.containers.delete(sandbox.id);
+		await container.remove({ force: true }).catch(() => undefined);
+	}
+
+	private require(sandbox: SandboxHandle): ContainerLike {
+		const container = this.containers.get(sandbox.id);
+		if (!container) throw new Error(`unknown sandbox ${sandbox.id}`);
+		return container;
+	}
+}
+
+function createDockerClient(): Docker {
+	const socketPath = resolveSocketPath();
+	return socketPath ? new Docker({ socketPath }) : new Docker();
+}
+
+function resolveSocketPath(): string | undefined {
+	const host = process.env.DOCKER_HOST;
+	if (host?.startsWith("unix://")) return host.slice("unix://".length);
+	const candidates = [
+		"/var/run/docker.sock",
+		join(homedir(), ".docker/run/docker.sock"),
+	];
+	return candidates.find((candidate) => existsSync(candidate));
+}
+
+function collectWithTimeout(
+	stream: NodeJS.ReadableStream & { destroy?: () => void },
+	timeoutMs: number,
+): Promise<{ buffer: Buffer; timedOut: boolean }> {
+	return new Promise((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		let timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			stream.destroy?.();
+			resolve({ buffer: Buffer.concat(chunks), timedOut });
+		}, timeoutMs);
+		stream.on("data", (chunk: Buffer | string) => {
+			chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+		});
+		stream.on("end", () => {
+			clearTimeout(timer);
+			resolve({ buffer: Buffer.concat(chunks), timedOut });
+		});
+		stream.on("error", (error) => {
+			clearTimeout(timer);
+			if (timedOut) return;
+			reject(error);
+		});
+	});
+}

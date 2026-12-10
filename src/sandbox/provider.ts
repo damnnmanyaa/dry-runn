@@ -20,7 +20,7 @@ export interface SandboxStats {
 export interface ExposedPort {
 	port: number;
 	url: string;
-	expiresAt: string;
+	expiresAt: string | null;
 }
 
 export interface SandboxProvider {

@@ -1,0 +1,145 @@
+import { Readable } from "node:stream";
+import { describe, expect, it } from "vitest";
+import {
+	type ContainerLike,
+	DEVELOPMENT_SANDBOX,
+	type DockerClientLike,
+	DockerSandboxProvider,
+	type ExecSession,
+} from "../../src/sandbox/docker.js";
+import { encodeDockerStreamFrame } from "../../src/sandbox/docker-stream.js";
+
+interface Recorded {
+	created: unknown[];
+	executed: string[];
+	removed: string[];
+}
+
+function fakeClient(
+	options: {
+		stdout?: string;
+		stderr?: string;
+		exitCode?: number;
+		hostPort?: string;
+	} = {},
+) {
+	const recorded: Recorded = { created: [], executed: [], removed: [] };
+	const frames = Buffer.concat([
+		encodeDockerStreamFrame(1, options.stdout ?? ""),
+		encodeDockerStreamFrame(2, options.stderr ?? ""),
+	]);
+	let counter = 0;
+	const client: DockerClientLike = {
+		async createContainer(createOptions: unknown) {
+			recorded.created.push(createOptions);
+			counter += 1;
+			const container: ContainerLike = {
+				id: `container-${counter}`,
+				start: async () => undefined,
+				exec: async (execOptions) => {
+					recorded.executed.push(execOptions.Cmd.join(" "));
+					return {
+						start: async () => Readable.from([frames]),
+						inspect: async () => ({ ExitCode: options.exitCode ?? 0 }),
+					} satisfies ExecSession;
+				},
+				stats: async () => ({ memory_stats: { max_usage: 1234, usage: 100 } }),
+				inspect: async () => ({
+					NetworkSettings: {
+						Ports: options.hostPort
+							? { "3000/tcp": [{ HostPort: options.hostPort }] }
+							: {},
+					},
+				}),
+				remove: async () => {
+					recorded.removed.push(container.id);
+				},
+			};
+			return container;
+		},
+	};
+	return { client, recorded };
+}
+
+describe("DockerSandboxProvider", () => {
+	it("creates a container with the development limits and no privileged mode", async () => {
+		const { client, recorded } = fakeClient();
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		expect(sandbox.id).toBe("container-1");
+		const created = recorded.created[0] as {
+			Image: string;
+			WorkingDir: string;
+			HostConfig: {
+				Memory: number;
+				NanoCpus: number;
+				Privileged: boolean;
+				AutoRemove: boolean;
+			};
+		};
+		expect(created.Image).toBe(DEVELOPMENT_SANDBOX.image);
+		expect(created.WorkingDir).toBe("/workspace");
+		expect(created.HostConfig.Memory).toBe(DEVELOPMENT_SANDBOX.memoryBytes);
+		expect(created.HostConfig.NanoCpus).toBe(DEVELOPMENT_SANDBOX.cpus * 1e9);
+		expect(created.HostConfig.Privileged).toBe(false);
+		expect(created.HostConfig.AutoRemove).toBe(false);
+	});
+
+	it("runs a command in /workspace and splits its output", async () => {
+		const { client, recorded } = fakeClient({
+			stdout: "ok\n",
+			stderr: "warn\n",
+		});
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		const result = await provider.exec(sandbox, "npm ci");
+		expect(recorded.executed[0]).toBe("sh -lc npm ci");
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toBe("ok\n");
+		expect(result.stderr).toBe("warn\n");
+		expect(result.durationMs).toBeGreaterThanOrEqual(0);
+	});
+
+	it("reports the container peak memory", async () => {
+		const { client } = fakeClient();
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		expect(await provider.stats(sandbox)).toEqual({ peakMemoryBytes: 1234 });
+	});
+
+	it("exposes a published port and refuses an unpublished one", async () => {
+		const { client } = fakeClient({ hostPort: "49153" });
+		const provider = new DockerSandboxProvider({
+			client,
+			publishedPorts: [3000],
+		});
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		expect(await provider.exposePort(sandbox, 3000)).toEqual({
+			port: 3000,
+			url: "http://127.0.0.1:49153",
+			expiresAt: null,
+		});
+		await expect(provider.exposePort(sandbox, 4000)).rejects.toThrow(
+			/not published/,
+		);
+	});
+
+	it("removes the container on destroy and forgets it", async () => {
+		const { client, recorded } = fakeClient();
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		await provider.destroy(sandbox);
+		expect(recorded.removed).toEqual(["container-1"]);
+		await expect(provider.stats(sandbox)).rejects.toThrow(/unknown sandbox/);
+	});
+});
