@@ -9,6 +9,7 @@ import type {
 export interface FakeRepoOptions {
 	files?: Record<string, string>;
 	exitCodes?: Record<string, number>;
+	peakMemoryBytes?: number | null;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -64,7 +65,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 	}
 
 	async stats(): Promise<{ peakMemoryBytes: number | null }> {
-		return { peakMemoryBytes: null };
+		return { peakMemoryBytes: this.options.peakMemoryBytes ?? null };
 	}
 
 	async exposePort(

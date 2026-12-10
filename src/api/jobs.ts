@@ -1,6 +1,7 @@
 import { detectSetup } from "../detect/detect.js";
 import type { DetectionInput, SetupPlan } from "../detect/types.js";
 import type { JobOutcome } from "../jobs/lifecycle.js";
+import { estimateSetupRam, peakFrom, SETUP_RAM } from "../jobs/ram.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
 import type { CommandStep, Job, JobId, JobReport } from "../jobs/types.js";
 import type {
@@ -12,6 +13,7 @@ import type {
 export interface JobServices {
 	store: InMemoryJobStore;
 	provider: SandboxProvider;
+	memoryLimitBytes?: number;
 }
 
 export interface StartJobInput {
@@ -59,6 +61,18 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 	const repoUrl = store.get(id).repoUrl;
 	const steps: CommandStep[] = [];
 	let sandbox: SandboxHandle | undefined;
+	let peakMemoryBytes: number | null = null;
+	let sampler: ReturnType<typeof setInterval> | undefined;
+
+	const samplePeak = async (): Promise<void> => {
+		if (!sandbox) return;
+		try {
+			const observed = (await provider.stats(sandbox)).peakMemoryBytes;
+			peakMemoryBytes = peakFrom(observed, peakMemoryBytes);
+		} catch {
+			return;
+		}
+	};
 
 	store.update(id, { lifecycle: "CLONING", report: emptyReport(repoUrl) });
 
@@ -71,12 +85,25 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 		store.update(id, {
 			lifecycle: "DONE",
 			outcome,
-			report: { ...currentReport(), executedCommands: steps, ...patch },
+			report: {
+				...currentReport(),
+				executedCommands: steps,
+				setupRam:
+					patch.setupRam ??
+					estimateSetupRam(peakMemoryBytes, {
+						memoryLimitBytes: services.memoryLimitBytes,
+					}),
+				...patch,
+			},
 		});
 	};
 
 	try {
 		sandbox = await provider.create({ repoUrl });
+		sampler = setInterval(() => {
+			void samplePeak();
+		}, SETUP_RAM.sampleIntervalMs);
+		sampler.unref?.();
 
 		store.update(id, { lifecycle: "CLONING" });
 		const clone = await execStep(
@@ -129,16 +156,20 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 
 		for (const step of commandSteps(plan)) {
 			store.update(id, { lifecycle: step.phase });
-			const result = await execStep(
-				provider,
-				sandbox,
-				step.phase,
-				step.command,
-				step.command,
-				steps,
-				store,
-				id,
-			);
+			const [result] = await Promise.all([
+				execStep(
+					provider,
+					sandbox,
+					step.phase,
+					step.command,
+					step.command,
+					steps,
+					store,
+					id,
+				),
+				samplePeak(),
+			]);
+			await samplePeak();
 			if (result.exitCode !== 0) {
 				finish(outcomeFor(result.exitCode), {
 					summary: `Setup failed during ${step.phase.toLowerCase()}: \`${step.command}\` exited ${result.exitCode}.`,
@@ -161,7 +192,9 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 			errors: [message],
 		});
 	} finally {
+		if (sampler) clearInterval(sampler);
 		if (sandbox) {
+			await samplePeak();
 			await provider.destroy(sandbox).catch(() => undefined);
 		}
 	}

@@ -8,7 +8,7 @@ Interactive preview of web apps is planned as a second phase, after the report a
 
 ## Status
 
-This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result. RAM estimates, the MCP server and preview are not built yet.
+This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. Runtime RAM, the MCP server and interactive preview are not built yet.
 
 | Area | State |
 | --- | --- |
@@ -20,7 +20,8 @@ This project is in its first phase. It runs the selected repository in a local D
 | HTTP API | Working against the Docker sandbox |
 | Website | Working against the API |
 | Repository detection | Working for npm, Yarn, pnpm and static sites |
-| RAM measurement and estimate | Not built |
+| Setup RAM estimate | Working from the measured container peak; the margin is not calibrated against local machines yet |
+| Runtime RAM | Not built |
 | MCP server | Not built |
 | Live preview | Not built |
 | Sign-in, quotas and rate limits | Not built |

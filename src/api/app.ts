@@ -12,6 +12,7 @@ import { type JobServices, startJob } from "./jobs.js";
 export interface AppDependencies {
 	store: InMemoryJobStore;
 	provider: SandboxProvider;
+	memoryLimitBytes?: number;
 }
 
 const STATIC_FILES: Record<string, { path: string; type: string }> = {
@@ -22,7 +23,11 @@ const STATIC_FILES: Record<string, { path: string; type: string }> = {
 const WEB_DIR = new URL("../../web/", import.meta.url);
 
 export function createApp(deps: AppDependencies): Server {
-	const services: JobServices = { store: deps.store, provider: deps.provider };
+	const services: JobServices = {
+		store: deps.store,
+		provider: deps.provider,
+		memoryLimitBytes: deps.memoryLimitBytes,
+	};
 	return createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter(Boolean);

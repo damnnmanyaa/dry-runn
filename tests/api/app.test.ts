@@ -166,6 +166,30 @@ describe("API", () => {
 		).toBe(true);
 	});
 
+	it("reports setup RAM from the observed container peak", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			peakMemoryBytes: 200 * 1024 * 1024,
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.setupRam).toEqual({
+			value: 762,
+			unit: "MB",
+			method: expect.stringContaining("1.25"),
+			caveat: expect.stringContaining("Uncalibrated"),
+		});
+		expect(report.runtimeRam).toBeNull();
+	});
+
+	it("leaves setup RAM empty when the provider reports no peak", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		expect((await result(base, started.id)).setupRam).toBeNull();
+	});
+
 	it("reports a failed install with a partial report and no leftover sandbox", async () => {
 		const { base, provider } = await startTestApp({
 			...npmRepo,
