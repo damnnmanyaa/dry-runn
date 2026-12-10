@@ -8,34 +8,37 @@ Interactive preview of web apps is planned as a second phase, after the report a
 
 ## Status
 
-This project is in its first phase. It does **not** set up real repositories yet. Every result it returns today is a placeholder.
+This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result. RAM estimates, the MCP server and preview are not built yet.
 
 | Area | State |
 | --- | --- |
 | TypeScript project, lint, typecheck, tests, build | Working |
 | Job model: lifecycle, outcome and report types | Defined |
 | In-memory job store | Working; jobs are lost when the process restarts |
-| Sandbox provider interface | Defined |
-| Sandbox execution | Stub only: nothing is cloned, installed, built or run |
-| HTTP API | Working against the stub; returns placeholder results |
-| Website | Working against the stub API |
-| Repository detection | Not built |
+| Sandbox provider interface | Defined and implemented for Docker |
+| Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
+| HTTP API | Working against the Docker sandbox |
+| Website | Working against the API |
+| Repository detection | Working for npm, Yarn, pnpm and static sites |
 | RAM measurement and estimate | Not built |
 | MCP server | Not built |
 | Live preview | Not built |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
 
-No repository has been set up by this project, so no success rate is claimed.
+No success rate is claimed: only a few repositories have been run while building the setup path.
 
 ## Run it locally
 
-Requires Node 24 or newer.
+Requires Node 24 or newer and Docker Desktop running.
 
 ```sh
 npm install
+npm run sandbox:image
 npm run dev
 ```
+
+`npm run sandbox:image` builds the `node:24-slim` image with git that each job runs in. Rebuild it when the Dockerfile changes.
 
 Open http://localhost:3000, enter a public GitHub repository URL and press **Preview repo**. The page starts a job, shows its progress and then shows a result marked as a stub.
 

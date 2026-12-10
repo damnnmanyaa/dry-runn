@@ -1,0 +1,85 @@
+import type {
+	CreateSandboxInput,
+	ExecResult,
+	ExposedPort,
+	SandboxHandle,
+	SandboxProvider,
+} from "../../src/sandbox/provider.js";
+
+export interface FakeRepoOptions {
+	files?: Record<string, string>;
+	exitCodes?: Record<string, number>;
+}
+
+const ok = (stdout = ""): ExecResult => ({
+	exitCode: 0,
+	stdout,
+	stderr: "",
+	durationMs: 1,
+});
+
+export class FakeSandboxProvider implements SandboxProvider {
+	readonly execCalls: string[] = [];
+	readonly destroyed: string[] = [];
+	private readonly live = new Set<string>();
+	private counter = 0;
+
+	constructor(private readonly options: FakeRepoOptions = {}) {}
+
+	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
+		this.counter += 1;
+		const id = `fake-${this.counter}`;
+		this.live.add(id);
+		this.execCalls.push(`create ${input.repoUrl}`);
+		return { id };
+	}
+
+	async exec(_sandbox: SandboxHandle, command: string): Promise<ExecResult> {
+		this.execCalls.push(command);
+		const files = this.options.files ?? {};
+		for (const [prefix, exitCode] of Object.entries(
+			this.options.exitCodes ?? {},
+		)) {
+			if (command.startsWith(prefix)) {
+				return {
+					exitCode,
+					stdout: "",
+					stderr: exitCode === 0 ? "" : "command failed",
+					durationMs: 2,
+				};
+			}
+		}
+		if (command.startsWith("git clone")) return ok();
+		if (command.startsWith("git rev-parse HEAD"))
+			return ok("abc1234def\nmain\n");
+		if (command.includes("find . -type f"))
+			return ok(`${Object.keys(files).join("\n")}\n`);
+		if (command === "cat package.json") {
+			const content = files["package.json"];
+			return content === undefined
+				? { exitCode: 1, stdout: "", stderr: "no package.json", durationMs: 1 }
+				: ok(content);
+		}
+		return ok("done\n");
+	}
+
+	async stats(): Promise<{ peakMemoryBytes: number | null }> {
+		return { peakMemoryBytes: null };
+	}
+
+	async exposePort(
+		_sandbox: SandboxHandle,
+		port: number,
+	): Promise<ExposedPort> {
+		return { port, url: `http://127.0.0.1:${port}`, expiresAt: null };
+	}
+
+	async destroy(sandbox: SandboxHandle): Promise<void> {
+		this.live.delete(sandbox.id);
+		this.destroyed.push(sandbox.id);
+	}
+
+	liveCount(): number {
+		return this.live.size;
+	}
+}
