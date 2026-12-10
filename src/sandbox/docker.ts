@@ -21,6 +21,7 @@ export const DEVELOPMENT_SANDBOX = {
 } as const;
 
 const WORKDIR = "/workspace";
+const ORPHAN_LABEL = "any-repo-preview.repo";
 const KILLED_EXIT_CODE = 124;
 
 export interface ExecSession {
@@ -48,6 +49,8 @@ export interface ContainerLike {
 
 export interface DockerClientLike {
 	createContainer(options: unknown): Promise<ContainerLike>;
+	listContainers?(options: unknown): Promise<{ Id: string }[]>;
+	getContainer?(id: string): ContainerLike;
 }
 
 export interface DockerSandboxOptions {
@@ -94,7 +97,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 			AttachStderr: false,
 			AttachStdin: false,
 			OpenStdin: false,
-			Labels: { "any-repo-preview.repo": input.repoUrl },
+			Labels: { [ORPHAN_LABEL]: input.repoUrl },
 			ExposedPorts: exposed,
 			HostConfig: {
 				Memory: this.memoryBytes,
@@ -161,6 +164,24 @@ export class DockerSandboxProvider implements SandboxProvider {
 			);
 		}
 		return { port, url: `http://127.0.0.1:${binding}`, expiresAt: null };
+	}
+
+	async destroyAll(): Promise<number> {
+		const list = this.client.listContainers?.bind(this.client);
+		const get = this.client.getContainer?.bind(this.client);
+		if (!list || !get) return 0;
+		const containers = await list({
+			all: true,
+			filters: { label: [ORPHAN_LABEL] },
+		});
+		let removed = 0;
+		for (const info of containers) {
+			try {
+				await get(info.Id).remove({ force: true });
+				removed += 1;
+			} catch {}
+		}
+		return removed;
 	}
 
 	async destroy(sandbox: SandboxHandle): Promise<void> {

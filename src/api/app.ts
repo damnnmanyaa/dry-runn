@@ -5,6 +5,7 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
+import type { PreviewOptions } from "../jobs/preview.js";
 import { type InMemoryJobStore, JobNotFoundError } from "../jobs/store.js";
 import type { SandboxProvider } from "../sandbox/provider.js";
 import { type JobServices, startJob } from "./jobs.js";
@@ -13,6 +14,7 @@ export interface AppDependencies {
 	store: InMemoryJobStore;
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
+	preview?: PreviewOptions;
 }
 
 const STATIC_FILES: Record<string, { path: string; type: string }> = {
@@ -27,6 +29,7 @@ export function createApp(deps: AppDependencies): Server {
 		store: deps.store,
 		provider: deps.provider,
 		memoryLimitBytes: deps.memoryLimitBytes,
+		preview: deps.preview,
 	};
 	return createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");

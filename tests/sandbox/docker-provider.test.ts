@@ -132,6 +132,33 @@ describe("DockerSandboxProvider", () => {
 		);
 	});
 
+	it("sweeps leftover sandbox containers on startup", async () => {
+		const removed: string[] = [];
+		const provider = new DockerSandboxProvider({
+			client: {
+				createContainer: async () => {
+					throw new Error("not used");
+				},
+				listContainers: async () => [{ Id: "stale-1" }, { Id: "stale-2" }],
+				getContainer: (id: string) =>
+					({
+						id,
+						start: async () => undefined,
+						exec: async () => {
+							throw new Error("not used");
+						},
+						stats: async () => ({}),
+						inspect: async () => ({}),
+						remove: async () => {
+							removed.push(id);
+						},
+					}) satisfies ContainerLike,
+			},
+		});
+		expect(await provider.destroyAll()).toBe(2);
+		expect(removed).toEqual(["stale-1", "stale-2"]);
+	});
+
 	it("removes the container on destroy and forgets it", async () => {
 		const { client, recorded } = fakeClient();
 		const provider = new DockerSandboxProvider({ client });

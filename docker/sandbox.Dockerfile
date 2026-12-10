@@ -6,6 +6,8 @@ RUN apt-get update \
 
 RUN corepack enable
 
+COPY docker/static-server.mjs /opt/static-server.mjs
+
 WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

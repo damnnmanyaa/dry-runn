@@ -29,6 +29,11 @@ export interface CommandStep {
 	exitCode: number | null;
 }
 
+export interface PreviewInfo {
+	url: string;
+	expiresAt: string | null;
+}
+
 export interface RamEstimate {
 	value: number;
 	unit: string;
@@ -43,6 +48,7 @@ export interface JobReport {
 	executedCommands: CommandStep[];
 	setupRam: RamEstimate | null;
 	runtimeRam: RamEstimate | null;
+	preview: PreviewInfo | null;
 	summary: string;
 	logs: string[];
 	errors: string[];
