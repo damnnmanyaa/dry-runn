@@ -8,7 +8,7 @@ Interactive preview of web apps is planned as a second phase, after the report a
 
 ## Status
 
-This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. Runtime RAM, the MCP server and interactive preview are not built yet.
+This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. Runtime RAM and interactive preview are not built yet. An MCP server exposes the same job API to an agent.
 
 | Area | State |
 | --- | --- |
@@ -22,7 +22,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Repository detection | Working for npm, Yarn, pnpm and static sites |
 | Setup RAM estimate | Working from the measured container peak; the margin is not calibrated against local machines yet |
 | Runtime RAM | Not built |
-| MCP server | Not built |
+| MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
 | Live preview | Not built |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
@@ -51,6 +51,21 @@ Open http://localhost:3000, enter a public GitHub repository URL and press **Pre
 | `npm run typecheck` | Type-checks without emitting |
 | `npm run test` | Runs the unit tests |
 | `npm run lint` | Lints and checks formatting |
+| `npm run mcp` | Starts the MCP server over stdio (point it at the API with `ANY_REPO_PREVIEW_API`) |
+
+## Use it from an MCP client
+
+Run the API with `npm run dev`, then register this MCP server in your client:
+
+```json
+{
+  "command": "npm",
+  "args": ["run", "mcp"],
+  "env": { "ANY_REPO_PREVIEW_API": "http://127.0.0.1:3000" }
+}
+```
+
+The server offers `start_repo_preview` (GitHub URL in, job id out), `get_job_status` (lifecycle and outcome) and `get_job_result` (the full report). It only calls the HTTP API; all setup work stays in the service.
 
 ## Layout
 
@@ -58,7 +73,8 @@ Open http://localhost:3000, enter a public GitHub repository URL and press **Pre
 src/
 ├── api/       HTTP routes and the job runner
 ├── jobs/      lifecycle, result types and the in-memory job store
-├── sandbox/   the sandbox provider interface and a stub implementation
+├── mcp/       MCP server and API client
+├── sandbox/   the sandbox provider interface, Docker provider and stub
 └── server.ts  entry point
 web/           the one-page website
 tests/         unit tests

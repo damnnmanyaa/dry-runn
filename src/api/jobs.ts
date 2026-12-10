@@ -78,10 +78,20 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 
 	const currentReport = (): JobReport =>
 		store.get(id).report ?? emptyReport(repoUrl);
-	const finish = (
+	const finish = async (
 		outcome: JobOutcome,
 		patch: Partial<JobReport> & { summary: string },
-	): void => {
+	): Promise<void> => {
+		if (sampler) {
+			clearInterval(sampler);
+			sampler = undefined;
+		}
+		await samplePeak();
+		if (sandbox) {
+			const handle = sandbox;
+			sandbox = undefined;
+			await provider.destroy(handle).catch(() => undefined);
+		}
 		store.update(id, {
 			lifecycle: "DONE",
 			outcome,
@@ -117,7 +127,7 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 			id,
 		);
 		if (clone.exitCode !== 0) {
-			finish(outcomeFor(clone.exitCode), {
+			await finish(outcomeFor(clone.exitCode), {
 				summary: `Cloning the repository failed (exit ${clone.exitCode}).`,
 			});
 			return;
@@ -146,7 +156,7 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 		};
 
 		if (plan.kind === "unsupported") {
-			finish("PARTIAL", {
+			await finish("PARTIAL", {
 				summary: `Setup was not attempted: ${plan.reason}.`,
 				repository,
 				detectedCommands: [],
@@ -171,7 +181,7 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 			]);
 			await samplePeak();
 			if (result.exitCode !== 0) {
-				finish(outcomeFor(result.exitCode), {
+				await finish(outcomeFor(result.exitCode), {
 					summary: `Setup failed during ${step.phase.toLowerCase()}: \`${step.command}\` exited ${result.exitCode}.`,
 					repository,
 					detectedCommands: detectedCommands(plan),
@@ -180,14 +190,14 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 			}
 		}
 
-		finish("SUCCESS", {
+		await finish("SUCCESS", {
 			summary: successSummary(plan),
 			repository,
 			detectedCommands: detectedCommands(plan),
 		});
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		finish("FAILED", {
+		await finish("FAILED", {
 			summary: `Setup failed: ${message}.`,
 			errors: [message],
 		});
