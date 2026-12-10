@@ -14,7 +14,8 @@
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"lint": "biome check .",
-		"sandbox:image": "docker build -f docker/sandbox.Dockerfile -t any-repo-preview-sandbox:dev ."
+		"sandbox:image": "docker build -f docker/sandbox.Dockerfile -t any-repo-preview-sandbox:dev .",
+		"mcp": "tsx src/mcp/index.ts"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.10",
@@ -24,5 +25,8 @@
 		"tsx": "^4.23.15",
 		"typescript": "^7.0.2",
 		"vitest": "^5.1.2"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "^1.32.2"
 	}
 }

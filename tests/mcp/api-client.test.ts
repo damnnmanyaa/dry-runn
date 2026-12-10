@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { JobApiClient, JobApiError } from "../../src/mcp/api-client.js";
+import { startTestServer } from "../helpers/test-server.js";
+
+const npmRepo = {
+	files: {
+		"package.json": JSON.stringify({ scripts: { build: "tsc" } }),
+		"package-lock.json": "{}",
+	},
+};
+
+describe("JobApiClient", () => {
+	it("starts a job, reads its status and result", async () => {
+		const server = await startTestServer(npmRepo);
+		const client = new JobApiClient({ baseUrl: server.base });
+		try {
+			const job = await client.startRepoPreview(
+				"https://github.com/owner/repo",
+			);
+			expect(job.lifecycle).toBe("QUEUED");
+
+			let status = await client.getJobStatus(job.id);
+			for (let i = 0; i < 200 && status.lifecycle !== "DONE"; i += 1) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				status = await client.getJobStatus(job.id);
+			}
+			expect(status.outcome).toBe("SUCCESS");
+
+			const report = await client.getJobResult(job.id);
+			expect(report.summary).toContain("Setup completed");
+			expect(report.repository.projectType).toBe("node");
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("surfaces the API error message and status", async () => {
+		const server = await startTestServer(npmRepo);
+		const client = new JobApiClient({ baseUrl: server.base });
+		try {
+			await expect(
+				client.startRepoPreview("https://gitlab.com/owner/repo"),
+			).rejects.toBeInstanceOf(JobApiError);
+			await expect(client.getJobStatus("missing")).rejects.toMatchObject({
+				status: 404,
+			});
+		} finally {
+			await server.close();
+		}
+	});
+});

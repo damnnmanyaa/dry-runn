@@ -1,0 +1,72 @@
+import type { Job, JobReport } from "../jobs/types.js";
+
+export interface JobApiClientOptions {
+	baseUrl?: string;
+	fetchImpl?: typeof fetch;
+}
+
+export const DEFAULT_API_BASE_URL = "http://127.0.0.1:3000";
+
+export class JobApiError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+		this.name = "JobApiError";
+	}
+}
+
+export class JobApiClient {
+	private readonly baseUrl: string;
+	private readonly fetchImpl: typeof fetch;
+
+	constructor(options: JobApiClientOptions = {}) {
+		this.baseUrl = (
+			options.baseUrl ??
+			process.env.ANY_REPO_PREVIEW_API ??
+			DEFAULT_API_BASE_URL
+		).replace(/\/+$/, "");
+		this.fetchImpl = options.fetchImpl ?? fetch;
+	}
+
+	async startRepoPreview(repoUrl: string): Promise<Job> {
+		return this.request<Job>("POST", "/jobs", { repoUrl });
+	}
+
+	async getJobStatus(jobId: string): Promise<Job> {
+		return this.request<Job>("GET", `/jobs/${encodeURIComponent(jobId)}`);
+	}
+
+	async getJobResult(jobId: string): Promise<JobReport> {
+		return this.request<JobReport>(
+			"GET",
+			`/jobs/${encodeURIComponent(jobId)}/result`,
+		);
+	}
+
+	private async request<T>(
+		method: string,
+		path: string,
+		body?: unknown,
+	): Promise<T> {
+		const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+			method,
+			headers:
+				body === undefined ? undefined : { "content-type": "application/json" },
+			body: body === undefined ? undefined : JSON.stringify(body),
+		});
+		const payload = (await response.json().catch(() => ({}))) as Record<
+			string,
+			unknown
+		>;
+		if (!response.ok) {
+			const message =
+				typeof payload.error === "string"
+					? payload.error
+					: `API request failed (${response.status})`;
+			throw new JobApiError(message, response.status);
+		}
+		return payload as T;
+	}
+}
