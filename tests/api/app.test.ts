@@ -12,9 +12,13 @@ import {
 
 const servers: ReturnType<typeof createApp>[] = [];
 
-async function startTestApp(options: FakeRepoOptions = {}) {
+async function startTestApp(options: FakeRepoOptions = {}, preview = {}) {
 	const provider = new FakeSandboxProvider(options);
-	const server = createApp({ store: new InMemoryJobStore(), provider });
+	const server = createApp({
+		store: new InMemoryJobStore(),
+		provider,
+		preview: { probe: async () => false, readyTimeoutMs: 20, ...preview },
+	});
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	servers.push(server);
@@ -188,6 +192,48 @@ describe("API", () => {
 		const started = await submit(base);
 		await waitForDone(base, started.id);
 		expect((await result(base, started.id)).setupRam).toBeNull();
+	});
+
+	it("returns a preview URL with an expiry when the app starts", async () => {
+		const { base } = await startTestApp(npmRepo, {
+			probe: async () => true,
+			lifetimeMs: 60_000,
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.preview).toMatchObject({ url: "http://127.0.0.1:3000" });
+		expect(report.preview?.expiresAt).toEqual(expect.any(String));
+		expect(report.summary).toContain("Preview available");
+	});
+
+	it("expires the preview and destroys its sandbox", async () => {
+		const { base, provider } = await startTestApp(npmRepo, {
+			probe: async () => true,
+			lifetimeMs: 100,
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		expect(provider.liveCount()).toBe(1);
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		const job = (await (
+			await fetch(`${base}/jobs/${started.id}`)
+		).json()) as Job;
+		expect(job.lifecycle).toBe("EXPIRED");
+		expect(job.report?.preview).toBeNull();
+		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("says so when the preview does not start", async () => {
+		const { base } = await startTestApp(npmRepo, {
+			probe: async () => false,
+			readyTimeoutMs: 20,
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.preview).toBeNull();
+		expect(report.summary).toContain("preview did not start");
 	});
 
 	it("reports a failed install with a partial report and no leftover sandbox", async () => {

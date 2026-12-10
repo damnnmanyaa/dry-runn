@@ -1,6 +1,13 @@
 import { detectSetup } from "../detect/detect.js";
 import type { DetectionInput, SetupPlan } from "../detect/types.js";
 import type { JobOutcome } from "../jobs/lifecycle.js";
+import {
+	openPreview,
+	PREVIEW_LIFETIME_MINUTES,
+	type PreviewOptions,
+	STATIC_SERVE_COMMAND,
+	schedulePreviewExpiry,
+} from "../jobs/preview.js";
 import { estimateSetupRam, peakFrom, SETUP_RAM } from "../jobs/ram.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
 import type { CommandStep, Job, JobId, JobReport } from "../jobs/types.js";
@@ -14,6 +21,7 @@ export interface JobServices {
 	store: InMemoryJobStore;
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
+	preview?: PreviewOptions;
 }
 
 export interface StartJobInput {
@@ -190,11 +198,42 @@ async function runJob(services: JobServices, id: JobId): Promise<void> {
 			}
 		}
 
-		await finish("SUCCESS", {
-			summary: successSummary(plan),
-			repository,
-			detectedCommands: detectedCommands(plan),
-		});
+		store.update(id, { lifecycle: "RUNNING" });
+		const previewCommand =
+			plan.kind === "static" ? STATIC_SERVE_COMMAND : plan.commands.run;
+		const preview = previewCommand
+			? await openPreview(provider, sandbox, previewCommand, services.preview)
+			: null;
+
+		const summary = preview
+			? `${successSummary(plan)} Preview available at ${preview.url}.`
+			: previewCommand
+				? `${successSummary(plan)} The preview did not start in time.`
+				: successSummary(plan);
+
+		if (preview) {
+			const handle = sandbox;
+			sandbox = undefined;
+			await finish("SUCCESS", {
+				summary,
+				repository,
+				detectedCommands: detectedCommands(plan),
+				preview,
+			});
+			schedulePreviewExpiry(
+				store,
+				provider,
+				id,
+				handle,
+				services.preview?.lifetimeMs ?? PREVIEW_LIFETIME_MINUTES * 60_000,
+			);
+		} else {
+			await finish("SUCCESS", {
+				summary,
+				repository,
+				detectedCommands: detectedCommands(plan),
+			});
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		await finish("FAILED", {
@@ -306,6 +345,7 @@ function emptyReport(repoUrl: string): JobReport {
 		executedCommands: [],
 		setupRam: null,
 		runtimeRam: null,
+		preview: null,
 		summary: "The job has not finished.",
 		logs: [],
 		errors: [],

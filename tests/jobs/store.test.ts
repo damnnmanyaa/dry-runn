@@ -68,6 +68,7 @@ describe("InMemoryJobStore", () => {
 				executedCommands: [],
 				setupRam: null,
 				runtimeRam: null,
+				preview: null,
 				summary: "",
 				logs: [],
 				errors: [],

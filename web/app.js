@@ -3,6 +3,7 @@ const input = document.querySelector("#repo-url");
 const formError = document.querySelector("#form-error");
 const statusSection = document.querySelector("#status");
 const resultSection = document.querySelector("#result");
+const previewSection = document.querySelector("#preview");
 
 const POLL_INTERVAL_MS = 500;
 
@@ -76,6 +77,19 @@ function renderReport(report) {
 	document.querySelector("#logs").textContent = report.logs.join("\n");
 	fillList("#errors", report.errors);
 	show(resultSection);
+}
+
+function renderPreview(preview) {
+	if (!preview) {
+		hide(previewSection);
+		return;
+	}
+	const link = document.querySelector("#preview-link");
+	link.href = preview.url;
+	link.textContent = preview.url;
+	document.querySelector("#preview-expiry").textContent =
+		preview.expiresAt ?? "(not set)";
+	show(previewSection);
 }
 
 function formatRam(ram) {

@@ -8,7 +8,7 @@ Interactive preview of web apps is planned as a second phase, after the report a
 
 ## Status
 
-This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. Runtime RAM and interactive preview are not built yet. An MCP server exposes the same job API to an agent.
+This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. An MCP server exposes the same job API to an agent, and a web app started in the sandbox can be opened as a temporary preview. Runtime RAM is not built yet.
 
 | Area | State |
 | --- | --- |
@@ -23,7 +23,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Setup RAM estimate | Working from the measured container peak; the margin is not calibrated against local machines yet |
 | Runtime RAM | Not built |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
-| Live preview | Not built |
+| Local preview | Working for static sites and apps listening on ports 3000, 5173, 8080 or 4321; expires automatically and is marked untrusted |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
 
