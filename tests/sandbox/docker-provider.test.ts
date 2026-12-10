@@ -87,6 +87,25 @@ describe("DockerSandboxProvider", () => {
 		expect(created.HostConfig.AutoRemove).toBe(false);
 	});
 
+	it("publishes preview ports on loopback only", async () => {
+		const { client, recorded } = fakeClient({ hostPort: "49153" });
+		const provider = new DockerSandboxProvider({
+			client,
+			publishedPorts: [3000],
+		});
+		await provider.create({ repoUrl: "https://github.com/owner/repo" });
+		const created = recorded.created[0] as {
+			ExposedPorts: Record<string, object>;
+			HostConfig: {
+				PortBindings: Record<string, { HostIp: string; HostPort: string }[]>;
+			};
+		};
+		expect(created.ExposedPorts["3000/tcp"]).toEqual({});
+		expect(created.HostConfig.PortBindings["3000/tcp"]).toEqual([
+			{ HostIp: "127.0.0.1", HostPort: "" },
+		]);
+	});
+
 	it("runs a command in /workspace and splits its output", async () => {
 		const { client, recorded } = fakeClient({
 			stdout: "ok\n",

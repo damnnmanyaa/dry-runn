@@ -23,7 +23,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Setup RAM estimate | Working from the measured container peak; the margin is not calibrated against local machines yet |
 | Runtime RAM | Not built |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
-| Local preview | Working for static sites and apps listening on ports 3000, 5173, 8080 or 4321; expires automatically and is marked untrusted |
+| Local preview | Local only: static sites and apps listening on ports 3000, 5173, 8080 or 4321, reachable at `127.0.0.1`, expires after 25 minutes, marked untrusted |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
 
@@ -52,6 +52,15 @@ Open http://localhost:3000, enter a public GitHub repository URL and press **Pre
 | `npm run test` | Runs the unit tests |
 | `npm run lint` | Lints and checks formatting |
 | `npm run mcp` | Starts the MCP server over stdio (point it at the API with `ANY_REPO_PREVIEW_API`) |
+
+## Preview policy
+
+Previews are local only for now. Each preview is published on `127.0.0.1` and nothing else, so it is not reachable from your network or the internet. There is no preview domain, public URL or TLS yet; that work stays open and is tracked separately.
+
+- One preview at a time per job, from one container.
+- The page labels every preview as untrusted, and the sandbox gets no credentials.
+- A preview expires after 25 minutes; its sandbox is destroyed and the job moves to `EXPIRED`.
+- Leftover sandbox containers from an interrupted run are removed the next time the server starts.
 
 ## Use it from an MCP client
 

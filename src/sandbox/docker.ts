@@ -22,6 +22,7 @@ export const DEVELOPMENT_SANDBOX = {
 
 const WORKDIR = "/workspace";
 const ORPHAN_LABEL = "any-repo-preview.repo";
+export const PREVIEW_HOST = "127.0.0.1";
 const KILLED_EXIT_CODE = 124;
 
 export interface ExecSession {
@@ -83,10 +84,10 @@ export class DockerSandboxProvider implements SandboxProvider {
 
 	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
 		const exposed: Record<string, object> = {};
-		const bindings: Record<string, { HostPort: string }[]> = {};
+		const bindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
 		for (const port of this.publishedPorts) {
 			exposed[`${port}/tcp`] = {};
-			bindings[`${port}/tcp`] = [{ HostPort: "" }];
+			bindings[`${port}/tcp`] = [{ HostIp: PREVIEW_HOST, HostPort: "" }];
 		}
 		const container = await this.client.createContainer({
 			Image: this.image,
@@ -163,7 +164,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 				`port ${port} is not published for sandbox ${sandbox.id}; pass it in publishedPorts when creating the provider`,
 			);
 		}
-		return { port, url: `http://127.0.0.1:${binding}`, expiresAt: null };
+		return { port, url: `http://${PREVIEW_HOST}:${binding}`, expiresAt: null };
 	}
 
 	async destroyAll(): Promise<number> {
