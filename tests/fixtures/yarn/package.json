@@ -1,0 +1,7 @@
+{
+	"name": "fixture-yarn",
+	"scripts": {
+		"build": "vite build",
+		"dev": "vite"
+	}
+}
