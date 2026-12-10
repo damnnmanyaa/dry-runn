@@ -1,0 +1,6 @@
+{
+	"name": "fixture-ambiguous",
+	"scripts": {
+		"build": "webpack"
+	}
+}
