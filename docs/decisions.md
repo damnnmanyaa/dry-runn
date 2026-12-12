@@ -1,0 +1,321 @@
+# Architecture decisions
+
+This document records product and architecture decisions agreed for the repo preview service. It is the source of truth for why the design takes these paths. Decisions marked **Open** still need an implementation choice.
+
+## D1. MCP is the primary product; the webpage is the first client
+
+**Status:** Accepted
+
+**Decision:** The product's main goal is an MCP that an agent can call from a user's existing tool. Build a webpage first, but have it call the same backend operation and consume the same result format intended for the MCP.
+
+**Context:** The user wants to ask an existing agent to prepare a repository and inspect it before installing it locally. The webpage is an initial way to build and demonstrate the workflow, not a separate product architecture.
+
+**Tradeoffs:**
+
+- A shared service and result contract take more design work up front than a webpage-only implementation, but avoid rebuilding setup orchestration for MCP.
+- MCP makes the service usable from different agent harnesses, but requires a clear machine-readable contract and lifecycle for long-running jobs.
+- The webpage can validate the workflow early, but it must not become the only place where setup logic lives.
+
+## D2. Accept public GitHub repositories and use the default branch
+
+**Status:** Accepted
+
+**Decision:** The initial product accepts any public GitHub repository URL and uses the repository's default branch. Private repositories and branch/commit selection are outside the first version's agreed scope.
+
+**Tradeoffs:**
+
+- A URL plus default branch keeps the request simple and avoids account linking or token management.
+- Public-only access excludes private projects. This reduces credential exposure and access-control work for the initial product.
+- The default branch is convenient, but a user cannot preview a feature branch or pin the result to a specific commit in the initial flow.
+- Repositories vary widely; accepting any public repository does not guarantee every language or framework can be detected or launched.
+
+## D3. Run repository code in a hosted disposable sandbox
+
+**Status:** Accepted
+
+**Decision:** Clone and set up repositories in a hosted, disposable environment separate from the user's machine. The sandbox may access the network needed to fetch repository source and dependencies. It must not have access to user credentials or the user's local machine data, and each run must have time and resource limits.
+
+**Context:** The product executes code from repositories that users have not chosen to install locally. Isolation is central to the product, not an optional deployment detail.
+
+**Tradeoffs:**
+
+- A hosted sandbox keeps arbitrary setup commands off the user's machine, but adds infrastructure, latency, and operating cost.
+- Dependency downloads require network access. Network access increases the sandbox's exposure and must be constrained as part of implementation.
+- Disposable environments simplify cleanup and reduce cross-run persistence, but workspaces and caches cannot be assumed to persist between runs.
+- Limits protect shared infrastructure, but can cause large or slow projects to stop before setup completes. Reports must make limit-related failures understandable.
+
+## D4. Detect setup commands automatically; do not require user configuration
+
+**Status:** Accepted
+
+**Decision:** Inspect repository files and automatically detect dependency installation, build, and run commands. Execute the detected install and build commands, then try the run command when applicable to provide a preview. The initial product does not run the repository's test suite.
+
+**Context:** Avoiding manual setup configuration is a core part of the product's value. Users want to inspect a preview before deciding whether to set up the repository locally.
+
+**Tradeoffs:**
+
+- Automatic detection gives users a low-effort flow, but cannot correctly infer every repository's custom setup.
+- Trying conventional commands can produce a useful result for common project layouts, but may miss unusual monorepo or multi-service arrangements.
+- Excluding tests keeps setup focused on producing a preview and avoids running potentially long suites. Users can run tests after local setup.
+- A detected command can still be unsafe, incorrect, or resource intensive; execution therefore remains inside the isolated, limited sandbox.
+
+## D5. Provide an interactive preview when the repository is a web app
+
+**Status:** Accepted
+
+**Decision:** After setup, attempt to launch web applications and provide a temporary URL to an interactive preview. If a repository cannot produce a browser preview, provide a setup summary instead. Libraries and command-line projects can still return useful setup information without a browser preview.
+
+**Tradeoffs:**
+
+- A live preview gives users stronger evidence than logs alone, but needs a running process, routing, and temporary hosting.
+- Some web apps require secrets, services, or environment values unavailable to the sandbox; those apps may not start.
+- A summary fallback makes the product useful beyond web applications, but is less conclusive than interacting with a running app.
+- The preview URL is temporary because its sandbox is temporary; users who want to continue working must set the repo up locally.
+
+## D6. Estimate setup RAM from sandbox observations and report runtime RAM separately
+
+**Status:** Accepted
+
+**Decision:** Run installation and build with a generous sandbox memory cap so the observed peak is not simply the cap. Capture peak memory for the whole container, including child processes, using cgroup v2 `memory.peak` or container-stat sampling at one-second intervals. Estimate local setup RAM as observed peak × a safety margin (initially 1.25–1.5) plus a small allowance for the operating system and tools. Treat the margin as uncalibrated until compared with about 10 repositories set up on a real machine. Clearly flag when a limit was hit. Report setup RAM and runtime RAM as separate fields; each field includes a value, unit, method, and caveat. Explain that JVM and Node runtimes adapt to available memory, which can make an observed estimate high.
+
+**Context:** The user wants an estimate of the RAM a local setup would take, not merely a measurement of the sandbox's configured memory. Setup and runtime are different resource needs.
+
+**Tradeoffs:**
+
+- Measuring a real setup run is more grounded than estimating from repository metadata alone, but it still does not reproduce every local machine or toolchain.
+- A safety margin makes the estimate more practical, but can overstate the minimum needed.
+- A generous cap reduces the chance of truncating a peak measurement, but consumes more resources; a run that reaches the cap cannot claim a reliable peak estimate.
+- Runtime memory is useful context, but it must not be folded into the setup RAM estimate because the user asked to see the two separately.
+- JVM and Node may adapt heap use to the memory available, so a measured run can overstate what a local setup requires. The report must carry that caveat until real-machine calibration supports a better model.
+
+## D7. Return useful repository context and execution details, including on failure
+
+**Status:** Accepted
+
+**Decision:** Return a repository description and setup details whether setup succeeds or fails. Build the description from repository documentation such as `index.md` and README files, along with project metadata. Include detected and executed commands and relevant logs or errors.
+
+**Context:** A failed setup should still help the user understand what the repository is and what the system attempted.
+
+**Tradeoffs:**
+
+- Documentation and metadata give the summary a traceable basis, but may be absent, stale, or misleading.
+- Returning logs improves diagnosis, but logs may be long or contain data emitted by untrusted code; the implementation needs size limits and secret filtering.
+- Describing detected commands makes automation legible, but command detection is not proof that the command is correct or safe.
+
+## D8. Model setup as an asynchronous job
+
+**Status:** Accepted
+
+**Decision:** The MCP starts a setup job and returns a job ID. The agent can check the job until it completes and then retrieve its report and, when available, the preview URL. The webpage uses the same job operation and result model.
+
+**Tradeoffs:**
+
+- Asynchronous jobs avoid holding one MCP call open for the entire setup, but require job states, polling or equivalent retrieval, and expiration behavior.
+- A job ID allows later retrieval, but should be hard to guess and must not act as broad authorization to another user's results.
+- The same lifecycle for web and MCP clients reduces duplicated behavior, but makes the service contract an important shared interface.
+
+## D9. Expire previews after approximately 25–30 minutes
+
+**Status:** Accepted; exact default within the range is open
+
+**Decision:** Keep a successful preview available for a limited window of about 25 to 30 minutes, then stop its running sandbox automatically.
+
+**Tradeoffs:**
+
+- A short lifetime controls cost and limits how long untrusted code remains active, but users may need to restart a preview if they return later.
+- A longer lifetime is more convenient, but consumes more resources and extends the exposure window.
+- Exact cleanup behavior for failed jobs and stored reports still needs implementation definition.
+
+## D10. Show summaries for unsupported, failed, or limited runs
+
+**Status:** Accepted
+
+**Decision:** If setup detection cannot complete, a command fails, or a run reaches its time or resource limit, return the repo description, detected setup commands, and relevant execution details instead of an empty result.
+
+**Tradeoffs:**
+
+- A partial report preserves value from an unsuccessful run, but the interface must distinguish successful setup, preview availability, and failure clearly.
+- Continuing to collect diagnostic information consumes some time and storage, so logs and job duration need bounds.
+
+## D11. Add authentication and abuse/cost controls
+
+**Status:** Proposed
+
+**Decision:** Require API-key authentication for service access. Enforce per-user quotas and rate limits, a global cap on concurrent sandboxes, and an operator kill switch that can stop new jobs and terminate active sandboxes.
+
+**Tradeoffs:**
+
+- Authentication and quotas reduce anonymous abuse and give the operator a control surface, but add key issuance, storage, rotation, and support work.
+- Per-user controls are fairer than a single global limit, but quota values and reset policy require product input and observed costs.
+- A global concurrency cap protects the service from bursts, but can queue legitimate jobs.
+- A kill switch limits incident impact, but its operator workflow and blast radius must be designed carefully.
+
+**Needs input:** Quota amounts, rate windows, key lifecycle, and who can activate the kill switch.
+
+## D12. Restrict sandbox network egress
+
+**Status:** Proposed
+
+**Decision:** Permit outbound requests only to GitHub and approved package registries. Block private/internal address ranges and cloud metadata endpoints, including `169.254.169.254`. Enforce policy at the network boundary, including protections against DNS rebinding and redirects to blocked destinations.
+
+**Tradeoffs:**
+
+- An allowlist reduces data-exfiltration and SSRF paths, but repositories that fetch dependencies or assets from other hosts will fail or need an explicit future policy change.
+- Domain-based rules are easier to operate than unrestricted egress, but registries may use CDNs or redirect to other domains; the approved destination set must be maintained.
+- IP-range blocking is necessary but insufficient by itself if hostname resolution and redirects are not checked at connection time.
+
+**Needs input:** Exact GitHub/package-registry host list and whether registry mirrors are supported.
+
+## D13. Threat-model repository code as hostile
+
+**Status:** Proposed
+
+**Decision:** Treat repository code and build scripts as hostile. Use a hosted microVM or stronger isolation in production; separate each job's compute, filesystem, network identity, and temporary storage. Give jobs no user credentials or host mounts. Enforce egress policy, CPU/memory/time/storage limits, and automatic destruction. Keep a global kill switch.
+
+| Threat | Proposed control |
+| --- | --- |
+| Container or kernel escape | Production hosted microVM or stronger isolation; patched host/provider boundary; no shared privileged Docker socket. Docker on a throwaway VM is development-only. |
+| Secret theft | Put no user credentials or long-lived service secrets in the sandbox; use narrowly scoped, short-lived infrastructure credentials outside the guest. Filter returned logs. |
+| Data exfiltration or SSRF | Egress allowlist for GitHub and package registries; block internal ranges and metadata IPs; validate DNS resolution and redirects at connection time. |
+| Attacking another job | Per-job isolation, no shared writable mounts or network namespace, authorization on every job lookup, and unguessable handles. |
+| Resource exhaustion or cryptomining | Per-job limits, per-user quotas/rate limits, global concurrency cap, timeout, and operator kill switch. |
+| Malicious preview behavior | Serve the app on a separate preview domain with an unguessable URL, display an untrusted-preview banner, and expose no credentials to the sandbox. |
+
+**Tradeoffs:** Stronger isolation costs more and may constrain low-level build workflows, but plain Docker alone is not an acceptable production boundary for hostile code. Network policy can reduce exfiltration paths but cannot make arbitrary code safe.
+
+## D14. Make previews explicitly untrusted
+
+**Status:** Proposed
+
+**Decision:** Serve previews from a separate domain with random, unguessable URLs. Display an “Untrusted preview” banner. Keep credentials out of the sandbox and isolate preview cookies/storage from the main product domain.
+
+**Tradeoffs:**
+
+- Unguessable URLs reduce casual discovery, but are bearer-like links and must be protected from logs, referrers, and sharing.
+- A separate domain reduces same-origin risk to the product, but needs routing, TLS, and origin policy.
+- The banner communicates risk but cannot prevent a user from interacting with malicious content.
+
+## D15. Return bounded structured results and mark repo text as untrusted
+
+**Status:** Proposed
+
+**Decision:** Return mostly structured fields. Mark repository-derived descriptions and other repo text as untrusted data. Cap field and log lengths, filter secrets, and keep logs in dedicated fields separate from the summary. Never mix raw logs into the summary field.
+
+**Tradeoffs:**
+
+- Structured results are easier for an agent and UI to handle consistently, but MCP clients may display fields differently.
+- Untrusted markers and separated logs reduce prompt-injection risk, but do not replace agent/client handling or user awareness.
+- Length and secret filters reduce exposure and context cost, but can omit details useful for debugging.
+
+## D16. Keep LLM use narrow and bounded
+
+**Status:** Proposed
+
+**Decision:** Use deterministic project detection first, inspecting known files such as `package.json`, `pom.xml`, `build.gradle`, and `Dockerfile`. Use an LLM only to summarize the README and suggest a repair after a setup step fails. Limit repair suggestions to at most three attempts. Run every suggested command inside the sandbox and record it in the result.
+
+**Tradeoffs:**
+
+- Deterministic detection is predictable and auditable, but has lower coverage for unusual layouts.
+- LLM summaries can make repository purpose easier to understand, but repository text is untrusted and must be treated as data, not instruction.
+- Repair suggestions may recover otherwise failed builds, but can extend runtime and introduce new commands; a strict attempt limit and sandboxing bound the impact.
+- Logging suggested commands makes the process reviewable, but requires the same secret filtering and output limits as other logs.
+
+## D17. Limit v1 ecosystem support and report external requirements
+
+**Status:** Proposed
+
+**Decision:** Prioritize Node projects using npm, Yarn, or pnpm; static sites; and repositories with a Dockerfile. Add Spring Boot after this first group. For docker-compose, database, and `.env` requirements, report what is needed rather than attempting to provision or solve it.
+
+**Tradeoffs:**
+
+- A focused support matrix is achievable for a solo student project, but does not meet the broad literal meaning of “any public repo” in v1.
+- Static sites and Dockerfile-based repos broaden useful preview coverage, but Dockerfile execution must still fit the selected sandbox provider's isolation model.
+- Deferring external databases and secrets avoids credential and service provisioning complexity, but some apps will only receive a partial result.
+- Spring Boot support follows the initial ecosystems, which delays Java projects.
+
+## D18. Separate job lifecycle from job outcome; define retention
+
+**Status:** Proposed
+
+**Decision:** Track lifecycle and outcome as separate fields. Lifecycle values: `QUEUED`, `CLONING`, `DETECTING`, `INSTALLING`, `BUILDING`, `RUNNING`, `DONE`, `EXPIRED`. Outcome values: `SUCCESS`, `PARTIAL`, `FAILED`, `TIMED_OUT`, `LIMIT_REACHED`. After collecting and filtering logs for a failed job, destroy its sandbox immediately. Proposed report retention is seven days, with user-requested deletion removing the report and associated cache reference promptly; successful preview compute ends after the agreed 25–30 minute window.
+
+**Tradeoffs:**
+
+- Separate state and outcome make progress and result semantics clear, but clients must interpret both fields.
+- Immediate failed-sandbox teardown saves resources and reduces exposure, but any diagnostics not collected before teardown are lost.
+- Seven-day retention supports later review, but retains repo-derived data; user deletion and automatic expiry need verifiable behavior.
+- A defined retention period simplifies implementation but still needs user approval before it becomes accepted policy.
+
+**Needs input:** Confirm seven days or choose another retention period and deletion SLA.
+
+## D19. Measure reliability against a fixed benchmark set
+
+**Status:** Proposed
+
+**Decision:** Maintain about 20 public repositories with expected outcomes and run them in CI. Report the observed result honestly, for example, “worked on X of 20,” alongside the benchmark date and outcome definition.
+
+**Tradeoffs:**
+
+- A fixed set makes regressions visible and discourages unsupported success claims, but 20 repos cannot represent all public repositories.
+- Repositories can change over time; pin expected commits or update expectations deliberately.
+- CI setup exercises the real integration path, but may incur cost and needs sandbox test credentials and cleanup.
+
+## D20. Bound repository retrieval and identify immutable inputs
+
+**Status:** Proposed
+
+**Decision:** Use shallow clones with a repository-size cap. Record the resolved commit SHA in every result. Define explicit handling for submodules and Git LFS. Cache results by commit SHA, while keeping job authorization user-scoped and preview instances isolated.
+
+**Tradeoffs:**
+
+- Shallow clones and size caps reduce time, storage, and abuse, but can exclude repos that rely on full history or large assets.
+- Recording a commit SHA makes results reproducible, but it does not freeze dependencies or external services.
+- Submodules and Git LFS improve compatibility when fetched, but add network and size complexity; unsupported cases need a clear partial result.
+- SHA-based caching saves repeated work, but cache invalidation must include detector/toolchain versions and must not bypass user authorization or leak private data.
+
+**Needs input:** Repository-size cap and cache retention/invalidation policy.
+
+## D21. Abstract the sandbox provider and ship report/RAM before preview
+
+**Status:** Proposed
+
+**Decision:** Hide execution behind a provider interface with `create`, `exec`, `stats`, `exposePort`, and `destroy` operations. A throwaway VM running Docker with no credentials is for development only. Production use of hostile code requires a hosted microVM sandbox or stronger isolation. As a solo student project, ship the setup report and RAM estimate first; add interactive preview second.
+
+**Tradeoffs:**
+
+- A provider interface keeps application logic portable and lets development use a simpler backend, but adds abstraction work.
+- The development sandbox is easier to operate, but must not be mistaken for production isolation.
+- Deferring live preview reduces early security and networking scope, but delays a major part of the eventual product experience.
+- MicroVMs or stronger isolation improve the production boundary, but provider choice and pricing remain unverified.
+
+## D22. Use thin webpage and MCP adapters over one API
+
+**Status:** Proposed
+
+**Decision:** Keep the webpage and MCP as thin layers over the same API, job lifecycle, authorization rules, and result model. The MCP should expose candidate tools `start_repo_preview`, `get_job_status`, `get_job_result`, and optionally `cancel_job`.
+
+**Tradeoffs:**
+
+- A shared API avoids duplicating setup and policy behavior, but requires a stable internal contract.
+- Separate status and result tools make long-running work explicit, but add calls and client orchestration.
+- Cancellation is useful for cost control, but its exact semantics need definition.
+
+**MCP specification check:** The official MCP specification currently lists `2026-07-28` as the current version. Its Tasks capability is an optional Beta extension for long-running operations, requires opt-in/support from both client and server, and has graceful-degradation requirements. Therefore the proposed job-ID tools remain a portable fallback; use the Tasks extension only when the selected SDKs and clients support it. Tool output can use `structuredContent` with an output schema, with concise text content for compatibility. The proposed tool names fit the specification's character guidance. Recheck the spec and client support when implementation begins; do not freeze schemas in this decision record. Sources: [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28), [MCP extensions overview](https://modelcontextprotocol.io/extensions/overview), [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools).
+
+**Tradeoffs:**
+
+- Tasks can represent asynchronous work natively for supporting clients, but support is optional and currently Beta.
+- Application-level job tools work without that extension, but the service must implement polling and job authorization itself.
+- Structured output supports reliable clients, but a textual fallback remains useful across varied hosts.
+
+## Open decisions requiring product input
+
+- **Abuse controls:** API-key lifecycle and exact quotas/rate windows; who can activate the kill switch.
+- **Network:** Exact approved GitHub and package-registry hostnames, and support for registry mirrors.
+- **Limits:** Exact CPU, memory, disk, repository-size, and setup-time caps. No provider pricing or limit values have been verified.
+- **Preview:** Exact lifetime inside 25–30 minutes; domain and URL implementation.
+- **Retention:** Confirm the proposed seven-day report retention and deletion SLA.
+- **Cache:** Retention and invalidation/version-key policy.
+- **MCP:** Select SDK and target client matrix; confirm Tasks extension support and decide fallback behavior before fixing schemas.
+- **Scope:** Define precise Spring Boot/Dockerfile behavior and treatment of submodules and Git LFS.
+- **RAM:** Select the initial allowance value and measurement implementation; validate the 1.25–1.5 margin against about 10 local runs.

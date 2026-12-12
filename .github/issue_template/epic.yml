@@ -1,0 +1,26 @@
+name: Epic
+description: A roadmap phase containing multiple features
+title: "[Epic] "
+labels: ["type:epic"]
+body:
+  - type: textarea
+    id: goal
+    attributes: { label: Goal, description: What this epic achieves }
+    validations: { required: true }
+  - type: input
+    id: spec
+    attributes: { label: Spec sections, placeholder: "e.g. 5.1-5.5, 7.6" }
+    validations: { required: true }
+  - type: textarea
+    id: features
+    attributes:
+      label: Features
+      description: Task list of feature issues
+      placeholder: "- [ ] #12 F3.1 README analysis"
+  - type: textarea
+    id: done
+    attributes: { label: Definition of done }
+    validations: { required: true }
+  - type: textarea
+    id: risks
+    attributes: { label: Risks and dependencies }
