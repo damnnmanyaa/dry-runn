@@ -1,0 +1,133 @@
+# Report schema v1
+
+**Feature:** F1.2 (issue #44), Parent epic: #35 E1
+**Module:** `src/report/schema.ts` (`REPORT_SCHEMA_VERSION = "1.0.0"`)
+**Spec:** §10.5 (structured output), §11.3 (shared report schema), sections 7.1-7.11
+
+This document defines the versioned report contract that the web app and the MCP server must share. It is a contract only: nothing in Prototype v0 produces v1 reports yet, and no existing behaviour changes. Filling the sections is scheduled for E3, E5 and E6.
+
+## Why a separate model
+
+The current `JobReport` (`src/jobs/types.ts`) is a working contract and stays untouched. It was built incrementally and has no schema version, no way to mark a value as estimated rather than measured, and no place for evidence. v1 adds those, keeps every existing field mappable, and imports nothing from the web app, HTTP API or MCP layers (`src/report/schema.ts` has no external imports).
+
+Both interfaces must consume this same model. A consumer that does not understand a version must refuse it rather than guess.
+
+## Core building blocks
+
+### Four statuses, per field
+
+Every value is wrapped in `Reported<T>`:
+
+```ts
+interface Reported<T> {
+  value: T | null;
+  status: "verified" | "estimated" | "inferred" | "unavailable";
+  evidence: Evidence[];
+  note: string | null;
+}
+```
+
+- `verified` — read from a file, manifest field or a command outcome that actually happened.
+- `estimated` — computed from a measurement, with `method` and `caveat` explaining how (RAM is the main case).
+- `inferred` — a judgement from context, not a direct observation.
+- `unavailable` — not measured or not analysed. `value` must be `null`; the report says so instead of inventing a value.
+
+Constructors enforce the pairing: `verified(value, evidence)`, `estimated`, `inferred`, `unavailable(note)`.
+
+### Evidence
+
+```ts
+interface Evidence {
+  kind: "file" | "manifest" | "command" | "observation" | "documentation" | "metadata";
+  path: string | null;
+  detail: string | null;
+}
+```
+
+Examples: `evidence("manifest", "package.json", "devDependencies.typescript")`, `evidence("command", null, "npm ci")`, `evidence("observation", null, "port 3000 accepted a connection")`.
+
+### Resource values
+
+Spec §8 requires measured and estimated resources to be distinguishable, so resources use:
+
+```ts
+interface ResourceValue {
+  value: number | null;
+  unit: string;
+  kind: "measured" | "estimated" | "unavailable";
+  method: string;
+  caveat: string;
+}
+```
+
+Setup RAM keeps its two halves apart: `setupRam.measuredPeak` and `setupRam.localEstimate`. Runtime RAM, runtime CPU and disk are separate fields.
+
+## Sections
+
+| Field | Spec | Contents |
+| --- | --- | --- |
+| `header` | 7.1 | repository owner/name/url, default branch, commit SHA, analysis timestamp, overall/installation/build/runtime status |
+| `overview` | 7.2 | purpose, primary functionality, audience, components |
+| `stack` | 7.3 | technology entries per category with version, purpose and evidence |
+| `architecture` | 7.4 | directory tree, important files, entry points, module summaries, boundaries, execution flow, optional diagram |
+| `requirements` | 7.5 | setup RAM measured and estimated, runtime RAM/CPU, disk, runtimes, external services, platform constraints |
+| `setup` | 7.6 | ordered copyable steps with command, explanation, required flag and evidence |
+| `environment` | 7.7 | env files, variable names with required/purpose, missing requirements. Values are never part of the schema |
+| `contribution` | 7.8 | contribution, licence, template and workflow files with presence and purpose; guidance |
+| `execution` | 7.9 | per-command phase/status/exit code/duration, startup, accessibility, duration, logs |
+| `issues` | 7.10 | code, severity, `confirmed` flag, message, evidence |
+| `developerNotes` | 7.11 | notes marked `fact` or `suggestion` |
+| `aiExplanations` | 10.3 | text per section, labelled `ai_explanation`, with the evidence it was grounded in |
+| `preview` | — | preview URL and expiry as `Reported`, since availability varies |
+| `completeness` | 11.3 | `complete` or `partial` |
+| `schemaVersion` | 11.3 | `1.0.0` |
+
+Runtime vocabulary for execution and header statuses: `success`, `failed`, `skipped`, `timed_out`, `not_supported`. Overall status: `success`, `partial`, `failed`.
+
+## Bounds
+
+`REPORT_LIMITS` fixes the caps that keep a report usable:
+
+- logs: 200 lines, 2,000 characters per line;
+- AI explanations: 20 entries, 4,000 characters each;
+- evidence: 10 references per field;
+- any other list: 200 items (schema-level guidance; enforced by producers).
+
+`validateReport(report)` checks the version, the status/value pairing, log and AI bounds, and the evidence cap. Producers must treat a non-empty result as a bug.
+
+## Partial and failed reports
+
+`createEmptyReport(header)` returns a valid `partial` report with every section present and `unavailable`. A failed run uses it, fills `execution.steps`, `issues` and `header`, and remains valid. Unsupported stages stay `unavailable` rather than being omitted, so consumers never have to distinguish "missing field" from "not analysed".
+
+## Versioning policy
+
+- Semantic version, `MAJOR.MINOR.PATCH`.
+- Additive, backward-compatible fields bump `MINOR`; consumers must tolerate unknown fields.
+- Removing or changing the meaning of a field bumps `MAJOR`; consumers must reject a major version they do not implement.
+- The version lives in the payload (`schemaVersion`), not only in the repository, so stored reports remain self-describing.
+- A change to `REPORT_SCHEMA_VERSION` requires updating this document and the tests.
+
+## Mapping from the current `JobReport`
+
+`JobReport` remains the live contract until E6 switches producers. Mapping for the migration:
+
+| Current field | v1 location |
+| --- | --- |
+| `repository.url/defaultBranch/commitSha` | `header.repository` |
+| `repository.projectType` | `stack` entry (inferred) plus `header` note |
+| `description` (currently `null`) | `overview.purpose` |
+| `detectedCommands` | `setup.steps` (commands not run) and `execution.steps` |
+| `executedCommands[].phase/command/exitCode` | `execution.steps` |
+| `executedCommands[].status` (`succeeded`/`failed`/`skipped`) | `execution.steps[].status` (`success`/`failed`/`skipped`) |
+| `setupRam` | `requirements.setupRam.localEstimate`; measured peak goes to `measuredPeak` |
+| `runtimeRam` | `requirements.runtimeRam` |
+| `preview` | `preview` |
+| `logs` | `execution.logs.lines` with `truncated`/`omittedLineCount` |
+| `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
+| `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
+
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause.
+
+## Out of scope in F1.2
+
+Populating sections (E3-E6), rendering them (E2), exposing them through MCP (E8), and changing `JobReport` or any running code.
