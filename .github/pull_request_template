@@ -1,0 +1,25 @@
+## Summary
+<!-- What changed and why -->
+
+## Linked issues
+Closes #
+Part of #
+
+## Spec reference
+<!-- e.g. section 5.2 -->
+
+## Changes
+-
+
+## Test plan
+- [ ] Unit tests added or updated
+- [ ] lint, typecheck, test and build pass
+- [ ] Manually verified (describe)
+
+## Checklist
+- [ ] Existing API contracts preserved
+- [ ] No mock or fabricated results
+- [ ] No secrets in code or logs
+- [ ] Missing data is reported as unavailable, not invented
+
+## Notes for reviewer

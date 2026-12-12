@@ -1,0 +1,17 @@
+- { name: "type:epic", color: "5319e7" }
+- { name: "type:feature", color: "0e8a16" }
+- { name: "type:bug", color: "d73a4a" }
+- { name: "epic:E1", color: "c5def5" }
+- { name: "epic:E2", color: "c5def5" }
+- { name: "epic:E3", color: "c5def5" }
+- { name: "epic:E4", color: "c5def5" }
+- { name: "epic:E5", color: "c5def5" }
+- { name: "epic:E6", color: "c5def5" }
+- { name: "epic:E7", color: "c5def5" }
+- { name: "epic:E8", color: "c5def5" }
+- { name: "area:frontend", color: "fbca04" }
+- { name: "area:analysis", color: "fbca04" }
+- { name: "area:sandbox", color: "fbca04" }
+- { name: "area:security", color: "b60205" }
+- { name: "area:mcp", color: "fbca04" }
+- { name: "area:docs", color: "fbca04" }
