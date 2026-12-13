@@ -1,6 +1,6 @@
  **Historical document — superseded**
 
- This PRD documents the initial product direction of Any Repo Preview.
+ This PRD documents the initial product direction of Dry-runn.
 
  The product has since evolved and is now called Dry-runn.
 
@@ -13,16 +13,16 @@ This document is retained for historical context and must not override the curre
 
 
 
-# Product requirements: Any Repo Preview
+# Product requirements: Dry-runn
 
 **Status:** Product direction agreed; proposed safeguards and scope require review.  
-**Working name:** Any Repo Preview  
+**Working name:** Dry-runn  
 **Primary product:** MCP for an agent in the user's existing tool  
 **Initial client:** Webpage backed by the same API and result model
 
 ## 1. Product summary
 
-Any Repo Preview helps a user understand and inspect a public GitHub repository before deciding whether to set it up locally. It clones the selected default-branch commit into a hosted, disposable sandbox, detects and tries supported setup commands, and returns a useful report. Interactive preview is a later phase, after report generation and RAM estimation work reliably.
+Dry-runn helps a user understand and inspect a public GitHub repository before deciding whether to set it up locally. It clones the selected default-branch commit into a hosted, disposable sandbox, detects and tries supported setup commands, and returns a useful report. Interactive preview is a later phase, after report generation and RAM estimation work reliably.
 
 The main product goal is an MCP server an agent can call from the user's existing harness. The initial webpage is a thin client of the same API, job lifecycle, and result model, not a separate setup implementation.
 

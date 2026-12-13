@@ -13,7 +13,7 @@ const JOB_SUMMARY_SCHEMA = z.object({
 export function createMcpServer(
 	client: JobApiClient = new JobApiClient(),
 ): McpServer {
-	const server = new McpServer({ name: "any-repo-preview", version: "0.1.0" });
+	const server = new McpServer({ name: "dry-runn", version: "0.1.0" });
 
 	server.registerTool(
 		"start_repo_preview",

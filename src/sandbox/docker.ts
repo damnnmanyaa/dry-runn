@@ -13,7 +13,7 @@ import type {
 } from "./provider.js";
 
 export const DEVELOPMENT_SANDBOX = {
-	image: "any-repo-preview-sandbox:dev",
+	image: "dry-runn-sandbox:dev",
 	memoryBytes: 4 * 1024 ** 3,
 	cpus: 2,
 	timeoutMs: 10 * 60 * 1000,
@@ -21,7 +21,7 @@ export const DEVELOPMENT_SANDBOX = {
 } as const;
 
 const WORKDIR = "/workspace";
-const ORPHAN_LABEL = "any-repo-preview.repo";
+const ORPHAN_LABEL = "dry-runn.repo";
 export const PREVIEW_HOST = "127.0.0.1";
 const KILLED_EXIT_CODE = 124;
 

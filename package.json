@@ -1,5 +1,5 @@
 {
-	"name": "any-repo-preview",
+	"name": "dry-runn",
 	"version": "0.0.0",
 	"private": true,
 	"description": "Inspect a public GitHub repository in a disposable sandbox before setting it up locally.",
@@ -14,7 +14,7 @@
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"lint": "biome check .",
-		"sandbox:image": "docker build -f docker/sandbox.Dockerfile -t any-repo-preview-sandbox:dev .",
+		"sandbox:image": "docker build -f docker/sandbox.Dockerfile -t dry-runn-sandbox:dev .",
 		"mcp": "tsx src/mcp/index.ts"
 	},
 	"devDependencies": {

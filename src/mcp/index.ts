@@ -3,4 +3,4 @@ import { createMcpServer } from "./server.js";
 
 const server = createMcpServer();
 await server.connect(new StdioServerTransport());
-console.error("any-repo-preview MCP server ready on stdio");
+console.error("dry-runn MCP server ready on stdio");

@@ -1,6 +1,6 @@
 # Architecture decisions
 
-This document records product and architecture decisions agreed for the repo preview service. It is the source of truth for why the design takes these paths. Decisions marked **Open** still need an implementation choice.
+This document records product and architecture decisions agreed for Dry-runn. It is the source of truth for why the design takes these paths. Decisions marked **Open** still need an implementation choice.
 
 ## D1. MCP is the primary product; the webpage is the first client
 

@@ -139,7 +139,7 @@ Status vocabulary: **Implemented** (works and is exercised), **Partial** (exists
 | Unit tests | `npm run test` | 63 passed, 1 skipped (the Docker integration test is opt-in) |
 | Docker integration | `DOCKER_INTEGRATION=1 npx vitest run tests/sandbox/docker.integration.test.ts` | 1 passed; container created, command ran, peak memory read, container destroyed; 0 containers left |
 | Production build | `npm run build` | exit 0 |
-| Local image | `docker images` | `any-repo-preview-sandbox:dev` (id `9668b35c3c25`) present |
+| Local image | `docker images` | `dry-runn-sandbox:dev` (image renamed in F1.5; the audited image tag was the previous product name) present |
 
 The lint failures exist at `6b51126` before this branch; this Feature adds documentation only.
 
@@ -161,7 +161,7 @@ The lint failures exist at `6b51126` before this branch; this Feature adds docum
 
 - Report schema (§7, §11.3) has no version and lacks most sections — F1.2.
 - API requirements must define runtime/accessibility result fields, error codes (400 vs 500) and result availability after expiry — F1.3.
-- Naming: package `any-repo-preview`, page title "Any Repo Preview", MCP server name and logs still use the old name — F1.5.
+- Naming: package, page title, MCP server name and logs used the previous product name — resolved by F1.5 (see the F1.5 PR).
 - Engine boundaries: orchestration currently lives in the HTTP layer (`src/api/jobs.ts`) — F1.6.
 
 ## Out of scope for F1.1
