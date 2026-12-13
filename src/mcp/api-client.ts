@@ -24,7 +24,7 @@ export class JobApiClient {
 	constructor(options: JobApiClientOptions = {}) {
 		this.baseUrl = (
 			options.baseUrl ??
-			process.env.ANY_REPO_PREVIEW_API ??
+			process.env.DRY_RUNN_API ??
 			DEFAULT_API_BASE_URL
 		).replace(/\/+$/, "");
 		this.fetchImpl = options.fetchImpl ?? fetch;

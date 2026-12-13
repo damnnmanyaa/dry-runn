@@ -51,7 +51,7 @@ Open http://localhost:3000, enter a public GitHub repository URL and press **Pre
 | `npm run typecheck` | Type-checks without emitting |
 | `npm run test` | Runs the unit tests |
 | `npm run lint` | Lints and checks formatting |
-| `npm run mcp` | Starts the MCP server over stdio (point it at the API with `ANY_REPO_PREVIEW_API`) |
+| `npm run mcp` | Starts the MCP server over stdio (point it at the API with `DRY_RUNN_API`) |
 
 ## Preview policy
 
@@ -70,7 +70,7 @@ Run the API with `npm run dev`, then register this MCP server in your client:
 {
   "command": "npm",
   "args": ["run", "mcp"],
-  "env": { "ANY_REPO_PREVIEW_API": "http://127.0.0.1:3000" }
+  "env": { "DRY_RUNN_API": "http://127.0.0.1:3000" }
 }
 ```
 

@@ -20,5 +20,5 @@ createApp({
 	memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
 	preview: { publishedPorts: PREVIEW_PORTS },
 }).listen(port, () => {
-	console.log(`any-repo-preview listening on http://localhost:${port}`);
+	console.log(`dry-runn listening on http://localhost:${port}`);
 });
