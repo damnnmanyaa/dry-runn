@@ -1,0 +1,226 @@
+# API requirements
+
+**Feature:** F1.3 (issue #45), Parent epic: #35 E1
+**Spec:** §11.2 (core components and HTTP API), §11.3 (shared report schema), §4.1, §6.2-6.4, §7, §13
+**Status:** Contract document. Nothing here is implemented by this Feature, and no current response changes.
+
+This document is the contract between the Core Analysis Engine, the web app and the MCP server. The web app and the MCP server are adapters: they may format, poll and transport, but they must not contain repository analysis, detection, sandbox or reporting logic.
+
+Two rules decide every question below:
+
+1. **Preserve what exists.** Current routes, fields and status codes stay valid unless a later Epic explicitly migrates them.
+2. **Add, do not move.** New needs are added as new routes or new optional fields. No path is renamed, no field is removed, no meaning of an existing field changes.
+
+---
+
+## 1. Existing contract (preserved)
+
+Implemented in `src/api/app.ts`; tests in `tests/api/app.test.ts` encode these shapes.
+
+### 1.1 Routes
+
+| Method and path | Request | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /` | — | 200 `text/html` (`web/index.html`) | — |
+| `GET /style.css` | — | 200 `text/css` | — |
+| `GET /app.js` | — | 200 `text/javascript` | — |
+| `GET /health` | — | 200 `{"status":"ok"}` | — |
+| `POST /jobs` | `{"repoUrl": string}` | 202 `Job` | 400 `{"error": string}` |
+| `GET /jobs/:id` | — | 200 `Job` | 404 `{"error":"job not found"}`, 500 |
+| `GET /jobs/:id/result` | — | 200 `JobReport` when `lifecycle === "DONE"` | 404 `{"error":"result not ready"}`, 404 `{"error":"job not found"}`, 500 |
+| any other path | — | — | 404 `{"error":"not found"}` |
+
+The three page routes serve only the files listed above. `GET /index.html` is 404 by design.
+
+### 1.2 `repoUrl` validation (preserved)
+
+- Must parse as a URL with scheme `https:` and host `github.com`.
+- Path must be exactly `/OWNER/REPO`, with no extra segments; a trailing `.git` on the repo name is accepted.
+- Owner and repo must match `[A-Za-z0-9_.-]+`. The value is interpolated into a shell command, so this validation is part of the security boundary and must not be loosened.
+
+### 1.3 `Job`
+
+```json
+{
+  "id": "uuid",
+  "repoUrl": "https://github.com/OWNER/REPO",
+  "lifecycle": "QUEUED",
+  "outcome": null,
+  "createdAt": "ISO-8601",
+  "updatedAt": "ISO-8601",
+  "expiresAt": null,
+  "report": null
+}
+```
+
+`report` becomes a `JobReport` once the job reaches `CLONING` and is final at `DONE`. `expiresAt` is reserved; it is currently always `null` and must not be relied on.
+
+### 1.4 `JobReport`
+
+```json
+{
+  "repository": { "url": "…", "defaultBranch": "…", "commitSha": "…", "projectType": "node" },
+  "description": { "text": "…", "sourceBasis": "readme" } ,
+  "detectedCommands": ["npm ci", "npm run build", "npm start"],
+  "executedCommands": [{ "phase": "INSTALLING", "command": "npm ci", "status": "succeeded", "exitCode": 0 }],
+  "setupRam": { "value": 711, "unit": "MB", "method": "…", "caveat": "…" },
+  "runtimeRam": null,
+  "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
+  "summary": "…",
+  "logs": ["bounded lines"],
+  "errors": []
+}
+```
+
+`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Logs are capped at 200 lines of 2,000 characters.
+
+### 1.5 Shared lifecycle and outcome
+
+Both interfaces consume the same values; neither may invent new ones:
+
+- Lifecycle: `QUEUED, CLONING, DETECTING, INSTALLING, BUILDING, RUNNING, DONE, EXPIRED`.
+- Outcome: `SUCCESS, PARTIAL, FAILED, TIMED_OUT, LIMIT_REACHED`; `null` until the job reaches `DONE`.
+
+Allowed transitions:
+
+```text
+QUEUED → CLONING → DETECTING → INSTALLING → BUILDING → RUNNING → DONE
+any non-terminal stage → DONE (on failure, timeout or limit)
+DONE → EXPIRED (when a preview's lifetime ends)
+```
+
+A job never leaves `DONE` except to `EXPIRED`. `EXPIRED` is terminal. Failures still pass through `DONE`, so a client that polls until `DONE` always terminates; `EXPIRED` only follows a successful preview.
+
+### 1.6 Error shape (preserved)
+
+Every API error is `{"error": string}` with a JSON content type. Clients must tolerate an additional `code` field in future versions (see §5).
+
+### 1.7 Known divergences from this contract
+
+Recorded so they are fixed deliberately, not by accident (audit P5, P6):
+
+| Behaviour | Current | Contract | Owner |
+| --- | --- | --- | --- |
+| Malformed JSON body | 500 | 400 with `{"error":…}` | F1.3 contract; implementation in E4 (setup/execution hardening) is the earliest sensible slot |
+| `GET /jobs/:id/result` after `EXPIRED` | 404 "result not ready" | The report must remain retrievable while it is retained | E6, with the v1 report route |
+| Outcome vocabulary | `SUCCESS/PARTIAL/FAILED/TIMED_OUT/LIMIT_REACHED` | Same values; spec §6.2's `SKIPPED`/`NOT_SUPPORTED` map onto step status and `issues`, not onto `outcome` | F1.2 migration table; E4/E6 |
+
+---
+
+## 2. Report v1 route
+
+F1.2 defined `RepositoryReportV1` (`src/report/schema.ts`). Its transport route is:
+
+| Method and path | Request | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /jobs/:id/report` | — | 200 `RepositoryReportV1` | 404 unknown job; 404 not ready (same pattern as `/result`); 500 |
+
+Rules:
+
+- The response always carries `schemaVersion`. A client that does not understand the major version must stop, not guess.
+- `completeness: "partial"` is a valid success; it means some stages were unsupported or failed.
+- `Runtime` and `accessibility` fields may be `unavailable`; this is not an error.
+- `/result` stays until E6 finishes the migration; both routes may return data in the interim, and `/report` is additive.
+
+## 3. Endpoints required by later Epics
+
+Each entry names the Epic that needs it. None are implemented now.
+
+### 3.1 `GET /status` — E2 (landing page status indicators)
+
+```json
+{ "service": "ok", "sandbox": "available", "preview": "local_only", "version": "0.0.0" }
+```
+
+- `sandbox`: `available` or `unavailable`, based on a real check of the configured provider at request time.
+- `preview`: `local_only` today; `public` is a future decision (D14), not a value to invent.
+- 200 always; the body, not the status code, reports degraded availability.
+
+### 3.2 `GET /jobs/:id/events` — E2 (execution screen, live logs)
+
+Server-Sent Events stream.
+
+- Events: `status` with the current `Job`, and `log` with `{ "line": string }`.
+- The stream ends after a terminal event (`DONE`, then optionally `EXPIRED`).
+- 404 for an unknown job; 500 only for an internal failure.
+- Reconnect support (`Last-Event-ID`) is desirable; if not implemented, the client falls back to polling `/jobs/:id` (the existing behaviour).
+
+### 3.3 `GET /jobs/:id/report` — E6
+
+Defined in §2.
+
+### 3.4 `DELETE /jobs/:id` — E7 (cancellation, optional per D22)
+
+**Open decision.** D22 lists `cancel_job` as optional but leaves its semantics undefined, and D18's lifecycle has no `CANCELLED` value. This document therefore specifies the shape and leaves the state question open:
+
+- Request: no body.
+- Success: 202, after which the sandbox is destroyed.
+- The resulting lifecycle and outcome must be agreed before implementation. Options are adding a terminal lifecycle value (a breaking contract change) or mapping to `DONE` with a new outcome. Do not implement until the owner decides.
+
+### 3.5 Authentication and abuse controls — E7
+
+Not implemented; required shape:
+
+- `Authorization: Bearer <api-key>` on every API route; missing or invalid → 401.
+- Quota or rate limit exceeded → 429 with `Retry-After` in seconds.
+- Global concurrency cap or kill switch → 503 with `{"error":…}`.
+- Values, key lifecycle and who may trip the kill switch are open decisions (D11) and are not chosen here.
+
+### 3.6 Request size limit — E4/E7
+
+Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
+
+## 4. Adapter responsibilities
+
+| Operation | Web app | MCP tool | API call |
+| --- | --- | --- | --- |
+| Start a run | form submit | `start_repo_preview` | `POST /jobs` |
+| Poll progress | execution screen | `get_job_status` | `GET /jobs/:id` |
+| Read the report | report screen | `get_job_result` | `GET /jobs/:id/result` (until E6) then `GET /jobs/:id/report` |
+| Cancel (future) | not planned | `cancel_job` (optional) | `DELETE /jobs/:id` (open semantics) |
+| System status | landing page | — | `GET /status` |
+
+Rules:
+
+- Adapters map 1:1 to these operations. They must not reimplement detection, execution, RAM estimation or report generation.
+- Adapters must not weaken validation; only the API validates `repoUrl`.
+- Job ids are the only handle. A client must not assume authorization from knowing an id (E7 adds real authorization).
+
+## 5. Error and status code contract
+
+| Code | Meaning | Where |
+| --- | --- | --- |
+| 200 | Success | GET routes |
+| 202 | Job accepted or cancellation accepted | POST `/jobs`, future DELETE |
+| 400 | Invalid request (bad URL, malformed JSON, empty body field) | POST `/jobs` |
+| 401 | Missing or invalid credentials | E7, all routes |
+| 404 | Unknown job, unknown route, or result not ready (preserved) | GET routes |
+| 413 | Body too large | E4/E7 |
+| 429 | Quota or rate limit | E7 |
+| 500 | Unexpected internal failure | any |
+| 503 | Sandbox unavailable, concurrency cap reached, or kill switch active | E7 |
+
+Error body: `{"error": string}` always; an optional `code` may be added later for machine handling. Clients must ignore unknown fields.
+
+## 6. Compatibility rules
+
+- Additive only: new optional fields and new routes. No route renames, no removed fields, no changed meanings within a major API generation.
+- The report carries its own `schemaVersion` (F1.2); the HTTP API itself is unversioned today and stays that way while the only consumers are in this repository. If an external consumer appears, add a versioned prefix rather than move existing routes.
+- Deprecation: a route or field may be deprecated only with documentation here and one release of overlap.
+
+## 7. Change schedule
+
+| Change | Epic | Notes |
+| --- | --- | --- |
+| 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
+| `GET /status` | E2 | Landing page status |
+| `GET /jobs/:id/events` | E2 | Live execution view |
+| `GET /jobs/:id/report` (v1) | E6 | Report model migration |
+| Report retained after `EXPIRED` | E6 | Fixes audit P5 |
+| `DELETE /jobs/:id` | E7 | Open semantics; owner decision first |
+| Auth, quotas, 401/429/503 | E7 | Values open (D11) |
+| Public preview policy | E7 | Depends on D9/D14 decisions |
+
+## Out of scope
+
+Implementing any endpoint, changing any response, authentication values, cancellation lifecycle semantics, and preview domain decisions.
