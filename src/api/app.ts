@@ -19,6 +19,7 @@ export interface AppDependencies {
 
 const STATIC_FILES: Record<string, { path: string; type: string }> = {
 	"/": { path: "index.html", type: "text/html; charset=utf-8" },
+	"/tokens.css": { path: "tokens.css", type: "text/css; charset=utf-8" },
 	"/style.css": { path: "style.css", type: "text/css; charset=utf-8" },
 	"/app.js": { path: "app.js", type: "text/javascript; charset=utf-8" },
 };
