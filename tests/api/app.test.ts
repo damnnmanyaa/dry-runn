@@ -2,7 +2,10 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/api/app.js";
-import { parseGitHubRepoUrl } from "../../src/api/jobs.js";
+import {
+	createAnalysisEngine,
+	parseGitHubRepoUrl,
+} from "../../src/engine/engine.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
 import {
@@ -14,11 +17,12 @@ const servers: ReturnType<typeof createApp>[] = [];
 
 async function startTestApp(options: FakeRepoOptions = {}, preview = {}) {
 	const provider = new FakeSandboxProvider(options);
-	const server = createApp({
+	const engine = createAnalysisEngine({
 		store: new InMemoryJobStore(),
 		provider,
 		preview: { probe: async () => false, readyTimeoutMs: 20, ...preview },
 	});
+	const server = createApp({ engine });
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	servers.push(server);

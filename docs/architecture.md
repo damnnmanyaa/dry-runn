@@ -1,0 +1,97 @@
+# Architecture boundaries
+
+**Feature:** F1.6 (issue #48), Parent epic: #35 E1
+**Spec:** §11.1 (architecture principles), §11.2 (core components), §11.5 (remote sandbox), §13 (MCP), D22
+
+The Core Analysis Engine owns the analysis workflow. The HTTP API and the MCP server are adapters; the web page is presentation. This document records the boundary and how the code enforces it.
+
+## Layers
+
+```text
+web page            browser: submit, poll, render       (no analysis)
+      | HTTP
+HTTP API            src/api/app.ts: routes, validation  (no analysis)
+      |
+Core Analysis Engine src/engine/engine.ts: orchestration (no transport)
+      |
+jobs model/store    src/jobs/*: lifecycle, report, memory store
+      |
+               detect / sandbox / RAM / preview / report schema
+               src/detect, src/sandbox, src/jobs/{ram,preview}, src/report
+```
+
+The MCP server (`src/mcp/`) is a second adapter. It calls the HTTP API over `fetch` (D22), so it reaches the same engine operations without a second copy of the workflow.
+
+## Modules and ownership
+
+| Module | Owns | Must not |
+| --- | --- | --- |
+| `src/engine/engine.ts` | `createAnalysisEngine`, `startJob`, `getJob`, URL validation, clone → detect → install → build → measure → preview → report orchestration | import HTTP, MCP or web code |
+| `src/jobs/` | `Job`/`JobReport` model, lifecycle and outcome values, in-memory store | know about HTTP or MCP |
+| `src/detect/` | deterministic setup plan from repository files | call a sandbox or an API |
+| `src/sandbox/` | provider interface, Docker provider, stream decoding | know about jobs, reports or transport |
+| `src/jobs/ram.ts`, `src/jobs/preview.ts` | measurement and preview policy | import adapters |
+| `src/report/schema.ts` | versioned report contract (F1.2) | import anything |
+| `src/api/app.ts` | routing, body parsing, status codes, static files | orchestrate or analyse |
+| `src/mcp/` | tool definitions, API client | analyse repositories, run sandboxes, or read engine internals |
+| `web/` | presentation | contain server logic |
+
+## Data flow for one run
+
+```text
+POST /jobs {repoUrl}
+  api: parse body
+  engine.startJob(repoUrl)
+    parseGitHubRepoUrl          reject non-GitHub or unsafe characters
+    store.create                QUEUED job
+    runJob (background)
+      provider.create           one container per job
+      git clone --depth 1       CLONING
+      git rev-parse             branch + commit SHA
+      list files + package.json
+      detectSetup               DETECTING
+      install / build commands  INSTALLING, BUILDING (exit codes and statuses recorded)
+      sample memory             setup RAM estimate
+      openPreview               RUNNING (ports probed; sandbox kept for the preview lifetime)
+      finish                    destroy sandbox (unless a preview is live), DONE + outcome
+```
+
+Retrieval is read-only: `GET /jobs/:id` and `GET /jobs/:id/result` both go through the engine, which delegates to the store.
+
+## Enforcement
+
+`tests/engine/boundaries.test.ts` fails if:
+
+- any file in `src/engine` imports `../api/`, `../mcp/`, `web/`, `node:http`, `express` or `hono`;
+- any file in `src/mcp` imports the engine, detection, sandbox, RAM/preview or store implementation;
+- any file in `src/api` imports detection, sandbox or RAM/preview;
+- any file under `web/` imports something that is not a `node:` builtin.
+
+These are static import checks, so a violation fails the suite rather than being caught in review.
+
+## What F1.6 changed
+
+- Orchestration moved from `src/api/jobs.ts` to `src/engine/engine.ts` unchanged in behaviour; the old module no longer exists.
+- `createAnalysisEngine` exposes `startJob(repoUrl)` and `getJob(id)`.
+- `createApp` now takes `{ engine }` instead of a store and provider.
+- `src/server.ts` builds the engine from the store and provider.
+- The test helpers and the URL-parsing test import from the engine module.
+- Existing routes, payloads, lifecycle values, report fields and outcomes are unchanged; every previous API test still passes.
+
+## Rules for later Epics
+
+- New analysis capabilities (E3, E5, E6) are added inside the engine and its helper modules, never in `src/api` or `src/mcp`.
+- New endpoints (E2, E6, E7) are thin handlers over engine or store calls.
+- MCP tools keep calling the API; if a future decision moves MCP in-process, it must still call the same engine methods.
+- The web app keeps consuming the API; it never imports server modules.
+- The report contract stays in `src/report/schema.ts` and must not be forked per adapter.
+
+## Known limitations
+
+- The engine is still a single file; E3/E5/E6 may split it into inspection, execution and reporting modules behind the same entry point.
+- The MCP adapter depends on the HTTP API being reachable; that is deliberate for process isolation (D22) and is why it takes a base URL.
+- Job state is in memory (audit §3), so a restart loses jobs; the engine boundary does not fix that and does not pretend to.
+
+## Out of scope in F1.6
+
+New analysis capabilities, new endpoints, persistence, hosted sandbox work, and any change to the report model.
