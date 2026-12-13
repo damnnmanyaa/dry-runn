@@ -318,6 +318,9 @@ describe("API", () => {
 		expect(await page.text()).toContain("Any Repo Preview");
 		expect((await fetch(`${base}/app.js`)).status).toBe(200);
 		expect((await fetch(`${base}/style.css`)).status).toBe(200);
+		const tokens = await fetch(`${base}/tokens.css`);
+		expect(tokens.status).toBe(200);
+		expect(await tokens.text()).toContain("--color-bg");
 		expect((await fetch(`${base}/index.html`)).status).toBe(404);
 	});
 
