@@ -5,16 +5,11 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import type { PreviewOptions } from "../jobs/preview.js";
-import { type InMemoryJobStore, JobNotFoundError } from "../jobs/store.js";
-import type { SandboxProvider } from "../sandbox/provider.js";
-import { type JobServices, startJob } from "./jobs.js";
+import type { AnalysisEngine } from "../engine/engine.js";
+import { JobNotFoundError } from "../jobs/store.js";
 
 export interface AppDependencies {
-	store: InMemoryJobStore;
-	provider: SandboxProvider;
-	memoryLimitBytes?: number;
-	preview?: PreviewOptions;
+	engine: AnalysisEngine;
 }
 
 const STATIC_FILES: Record<string, { path: string; type: string }> = {
@@ -26,12 +21,7 @@ const STATIC_FILES: Record<string, { path: string; type: string }> = {
 const WEB_DIR = new URL("../../web/", import.meta.url);
 
 export function createApp(deps: AppDependencies): Server {
-	const services: JobServices = {
-		store: deps.store,
-		provider: deps.provider,
-		memoryLimitBytes: deps.memoryLimitBytes,
-		preview: deps.preview,
-	};
+	const { engine } = deps;
 	return createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter(Boolean);
@@ -55,7 +45,7 @@ export function createApp(deps: AppDependencies): Server {
 					});
 				}
 				try {
-					return send(res, 202, startJob(services, { repoUrl }));
+					return send(res, 202, engine.startJob(repoUrl));
 				} catch (error) {
 					return send(res, 400, { error: message(error) });
 				}
@@ -65,7 +55,7 @@ export function createApp(deps: AppDependencies): Server {
 				segments.length === 2 &&
 				segments[0] === "jobs"
 			) {
-				return send(res, 200, services.store.get(segments[1] ?? ""));
+				return send(res, 200, engine.getJob(segments[1] ?? ""));
 			}
 			if (
 				req.method === "GET" &&
@@ -73,7 +63,7 @@ export function createApp(deps: AppDependencies): Server {
 				segments[0] === "jobs" &&
 				segments[2] === "result"
 			) {
-				const job = services.store.get(segments[1] ?? "");
+				const job = engine.getJob(segments[1] ?? "");
 				if (job.lifecycle !== "DONE" || !job.report) {
 					return send(res, 404, { error: "result not ready" });
 				}

@@ -17,15 +17,11 @@ import type {
 	SandboxProvider,
 } from "../sandbox/provider.js";
 
-export interface JobServices {
+export interface EngineDependencies {
 	store: InMemoryJobStore;
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
 	preview?: PreviewOptions;
-}
-
-export interface StartJobInput {
-	repoUrl: string;
 }
 
 const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
@@ -57,14 +53,26 @@ export function parseGitHubRepoUrl(repoUrl: string): {
 	return { owner, repo: name };
 }
 
-export function startJob(services: JobServices, input: StartJobInput): Job {
-	parseGitHubRepoUrl(input.repoUrl);
-	const job = services.store.create({ repoUrl: input.repoUrl });
-	void runJob(services, job.id);
-	return job;
+export interface AnalysisEngine {
+	startJob(repoUrl: string): Job;
+	getJob(id: JobId): Job;
 }
 
-async function runJob(services: JobServices, id: JobId): Promise<void> {
+export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
+	return {
+		startJob(repoUrl: string): Job {
+			parseGitHubRepoUrl(repoUrl);
+			const job = deps.store.create({ repoUrl });
+			void runJob(deps, job.id);
+			return job;
+		},
+		getJob(id: JobId): Job {
+			return deps.store.get(id);
+		},
+	};
+}
+
+async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 	const { store, provider } = services;
 	const repoUrl = store.get(id).repoUrl;
 	const steps: CommandStep[] = [];

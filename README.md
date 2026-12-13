@@ -80,9 +80,11 @@ The server offers `start_repo_preview` (GitHub URL in, job id out), `get_job_sta
 
 ```text
 src/
-├── api/       HTTP routes and the job runner
-├── jobs/      lifecycle, result types and the in-memory job store
-├── mcp/       MCP server and API client
+├── api/       HTTP routes and static file serving (adapter)
+├── engine/    Core Analysis Engine: clone, detect, execute, measure, report
+├── jobs/      lifecycle, result types, RAM and preview policy, in-memory store
+├── mcp/       MCP server and API client (adapter)
+├── report/    versioned report schema
 ├── sandbox/   the sandbox provider interface, Docker provider and stub
 └── server.ts  entry point
 web/           the one-page website

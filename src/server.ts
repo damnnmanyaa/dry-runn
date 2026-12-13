@@ -1,4 +1,5 @@
 import { createApp } from "./api/app.js";
+import { createAnalysisEngine } from "./engine/engine.js";
 import { PREVIEW_PORTS } from "./jobs/preview.js";
 import { InMemoryJobStore } from "./jobs/store.js";
 import {
@@ -14,11 +15,13 @@ if (swept > 0)
 		`removed ${swept} leftover sandbox container(s) from an earlier run`,
 	);
 
-createApp({
+const engine = createAnalysisEngine({
 	store: new InMemoryJobStore(),
 	provider,
 	memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
 	preview: { publishedPorts: PREVIEW_PORTS },
-}).listen(port, () => {
+});
+
+createApp({ engine }).listen(port, () => {
 	console.log(`dry-runn listening on http://localhost:${port}`);
 });
