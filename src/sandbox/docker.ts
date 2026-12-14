@@ -50,6 +50,7 @@ export interface ContainerLike {
 
 export interface DockerClientLike {
 	createContainer(options: unknown): Promise<ContainerLike>;
+	ping?(): Promise<unknown>;
 	listContainers?(options: unknown): Promise<{ Id: string }[]>;
 	getContainer?(id: string): ContainerLike;
 }
@@ -165,6 +166,16 @@ export class DockerSandboxProvider implements SandboxProvider {
 			);
 		}
 		return { port, url: `http://${PREVIEW_HOST}:${binding}`, expiresAt: null };
+	}
+
+	async health(): Promise<boolean> {
+		if (!this.client.ping) return false;
+		try {
+			await this.client.ping();
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	async destroyAll(): Promise<number> {

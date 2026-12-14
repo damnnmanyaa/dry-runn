@@ -17,7 +17,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | In-memory job store | Working; jobs are lost when the process restarts |
 | Sandbox provider interface | Defined and implemented for Docker |
 | Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
-| HTTP API | Working against the Docker sandbox |
+| HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability |
 | Website | Working against the API |
 | Repository detection | Working for npm, Yarn, pnpm and static sites |
 | Setup RAM estimate | Working from the measured container peak; the margin is not calibrated against local machines yet |

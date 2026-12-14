@@ -314,12 +314,33 @@ describe("API", () => {
 		expect(report.repository.projectType).toBe("static");
 	});
 
+	it("reports system status with sandbox availability", async () => {
+		const available = await startTestApp(npmRepo);
+		const up = await (await fetch(`${available.base}/status`)).json();
+		expect(up).toEqual({
+			service: "ok",
+			sandbox: "available",
+			preview: "local_only",
+			version: "0.0.0",
+		});
+
+		const offline = await startTestApp({ ...npmRepo, available: false });
+		const down = (await (await fetch(`${offline.base}/status`)).json()) as {
+			sandbox: string;
+			service: string;
+		};
+		expect(down.sandbox).toBe("unavailable");
+		expect(down.service).toBe("ok");
+	});
+
 	it("serves the website and nothing else from web/", async () => {
 		const { base } = await startTestApp();
 		const page = await fetch(`${base}/`);
 		expect(page.status).toBe(200);
 		expect(page.headers.get("content-type")).toContain("text/html");
-		expect(await page.text()).toContain("Dry-runn");
+		const html = await page.text();
+		expect(html).toContain("Dry-runn");
+		expect(html).toContain("System status");
 		expect((await fetch(`${base}/app.js`)).status).toBe(200);
 		expect((await fetch(`${base}/style.css`)).status).toBe(200);
 		const tokens = await fetch(`${base}/tokens.css`);

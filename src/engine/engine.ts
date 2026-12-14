@@ -16,6 +16,7 @@ import type {
 	SandboxHandle,
 	SandboxProvider,
 } from "../sandbox/provider.js";
+import { APP_VERSION } from "../version.js";
 
 export interface EngineDependencies {
 	store: InMemoryJobStore;
@@ -53,9 +54,17 @@ export function parseGitHubRepoUrl(repoUrl: string): {
 	return { owner, repo: name };
 }
 
+export interface ServiceStatus {
+	service: "ok";
+	sandbox: "available" | "unavailable";
+	preview: "local_only";
+	version: string;
+}
+
 export interface AnalysisEngine {
 	startJob(repoUrl: string): Job;
 	getJob(id: JobId): Job;
+	getStatus(): Promise<ServiceStatus>;
 }
 
 export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
@@ -68,6 +77,20 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 		},
 		getJob(id: JobId): Job {
 			return deps.store.get(id);
+		},
+		async getStatus(): Promise<ServiceStatus> {
+			let sandbox: ServiceStatus["sandbox"] = "unavailable";
+			try {
+				sandbox = (await deps.provider.health()) ? "available" : "unavailable";
+			} catch {
+				sandbox = "unavailable";
+			}
+			return {
+				service: "ok",
+				sandbox,
+				preview: "local_only",
+				version: APP_VERSION,
+			};
 		},
 	};
 }

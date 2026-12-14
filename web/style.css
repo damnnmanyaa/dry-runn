@@ -163,6 +163,30 @@ button:disabled {
 	font-size: var(--text-sm);
 }
 
+.badge[data-state="ok"] {
+	color: var(--color-success);
+	border-color: var(--color-success);
+	background: var(--color-success-bg);
+}
+
+.badge[data-state="warn"] {
+	color: var(--color-warning);
+	border-color: var(--color-warning);
+	background: var(--color-warning-bg);
+}
+
+.badge[data-state="checking"] {
+	color: var(--color-text-muted);
+}
+
+.status-list {
+	margin: 0;
+}
+
+#system-status h2 {
+	margin-top: 0;
+}
+
 .summary {
 	font-weight: var(--weight-medium);
 }
