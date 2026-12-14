@@ -10,6 +10,7 @@ export interface FakeRepoOptions {
 	files?: Record<string, string>;
 	exitCodes?: Record<string, number>;
 	peakMemoryBytes?: number | null;
+	available?: boolean;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -62,6 +63,10 @@ export class FakeSandboxProvider implements SandboxProvider {
 				: ok(content);
 		}
 		return ok("done\n");
+	}
+
+	async health(): Promise<boolean> {
+		return this.options.available ?? true;
 	}
 
 	async stats(): Promise<{ peakMemoryBytes: number | null }> {

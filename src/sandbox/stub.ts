@@ -46,6 +46,10 @@ export class StubSandboxProvider implements SandboxProvider {
 		this.sandboxes.delete(sandbox.id);
 	}
 
+	async health(): Promise<boolean> {
+		return true;
+	}
+
 	liveCount(): number {
 		return this.sandboxes.size;
 	}

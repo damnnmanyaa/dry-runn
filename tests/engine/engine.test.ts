@@ -67,6 +67,15 @@ describe("analysis engine", () => {
 		expect(() => engine.getJob("missing")).toThrow(JobNotFoundError);
 	});
 
+	it("reports sandbox availability from the provider", async () => {
+		const up = engineWith();
+		expect((await up.engine.getStatus()).sandbox).toBe("available");
+		const down = engineWith(
+			new FakeSandboxProvider({ ...npmRepo, available: false }),
+		);
+		expect((await down.engine.getStatus()).sandbox).toBe("unavailable");
+	});
+
 	it("parses owner and repo from a GitHub URL", () => {
 		expect(parseGitHubRepoUrl("https://github.com/Owner/Repo.git")).toEqual({
 			owner: "Owner",

@@ -6,6 +6,53 @@ const resultSection = document.querySelector("#result");
 const previewSection = document.querySelector("#preview");
 
 const POLL_INTERVAL_MS = 500;
+const STATUS_REFRESH_MS = 15_000;
+
+setStatusIcons("checking");
+void loadSystemStatus();
+setInterval(() => {
+	void loadSystemStatus();
+}, STATUS_REFRESH_MS).unref?.();
+
+async function loadSystemStatus() {
+	try {
+		const res = await fetch("/status");
+		if (!res.ok) throw new Error(`status ${res.status}`);
+		const status = await res.json();
+		setStatusIcon(
+			"status-service",
+			status.service === "ok" ? "ok" : "warn",
+			status.service === "ok" ? "ok" : "degraded",
+		);
+		setStatusIcon(
+			"status-sandbox",
+			status.sandbox === "available" ? "ok" : "warn",
+			status.sandbox === "available" ? "available" : "unavailable",
+		);
+		setStatusIcon(
+			"status-preview",
+			status.preview === "local_only" ? "ok" : "warn",
+			String(status.preview).replace("_", " "),
+		);
+	} catch {
+		setStatusIcon("status-service", "warn", "unknown");
+		setStatusIcon("status-sandbox", "warn", "unknown");
+		setStatusIcon("status-preview", "warn", "unknown");
+	}
+}
+
+function setStatusIcons(state) {
+	for (const id of ["status-service", "status-sandbox", "status-preview"]) {
+		setStatusIcon(id, state, "checking…");
+	}
+}
+
+function setStatusIcon(id, state, label) {
+	const element = document.querySelector(`#${id}`);
+	if (!element) return;
+	element.dataset.state = state;
+	element.textContent = label;
+}
 
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();

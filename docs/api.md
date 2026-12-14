@@ -124,9 +124,9 @@ Rules:
 
 ## 3. Endpoints required by later Epics
 
-Each entry names the Epic that needs it. None are implemented now.
+Each entry names the Epic that needs it. `GET /status` is implemented in F2.1; the rest are not implemented yet.
 
-### 3.1 `GET /status` — E2 (landing page status indicators)
+### 3.1 `GET /status` — E2 (landing page status indicators) — implemented in F2.1
 
 ```json
 { "service": "ok", "sandbox": "available", "preview": "local_only", "version": "0.0.0" }

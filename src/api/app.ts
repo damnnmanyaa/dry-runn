@@ -36,6 +36,9 @@ export function createApp(deps: AppDependencies): Server {
 			if (req.method === "GET" && url.pathname === "/health") {
 				return send(res, 200, { status: "ok" });
 			}
+			if (req.method === "GET" && url.pathname === "/status") {
+				return send(res, 200, await engine.getStatus());
+			}
 			if (req.method === "POST" && url.pathname === "/jobs") {
 				const body = await readJson(req);
 				const repoUrl = body.repoUrl;
