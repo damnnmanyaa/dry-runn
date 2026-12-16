@@ -30,10 +30,10 @@
       <form id="repo-form" autocomplete="off">
         <label for="repo-url">Public GitHub repository URL</label>
         <div class="row">
-          <input id="repo-url" name="repoUrl" type="url" placeholder="https://github.com/owner/repo" required />
+          <input id="repo-url" name="repoUrl" type="url" placeholder="https://github.com/owner/repo" required aria-describedby="form-error" />
           <button type="submit">Preview repo</button>
         </div>
-        <p id="form-error" class="error" hidden></p>
+        <p id="form-error" class="error" role="alert" hidden></p>
       </form>
 
       <section id="status" hidden aria-live="polite">

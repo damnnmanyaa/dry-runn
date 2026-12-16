@@ -114,6 +114,7 @@ describe("API", () => {
 			{},
 			{ repoUrl: "" },
 			{ repoUrl: "https://example.com/o/r" },
+			{ repoUrl: "https://github.com/o/r;rm -rf /" },
 		]) {
 			const res = await fetch(`${base}/jobs`, {
 				method: "POST",

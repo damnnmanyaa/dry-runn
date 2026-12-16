@@ -54,44 +54,149 @@ function setStatusIcon(id, state, label) {
 	element.textContent = label;
 }
 
+const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
+let submitting = false;
+
+input.addEventListener("input", () => {
+	if (!formError.hidden) clearFormError();
+});
+
 form.addEventListener("submit", async (event) => {
 	event.preventDefault();
-	hide(formError);
+	if (submitting) return;
+
+	const value = input.value.trim();
+	const problem = validateRepoUrl(value);
+	if (problem) {
+		showFormError(problem);
+		input.focus();
+		return;
+	}
+
+	clearFormError();
 	hide(statusSection);
 	hide(resultSection);
+	hide(previewSection);
+
 	const button = form.querySelector("button");
+	submitting = true;
 	button.disabled = true;
+	button.textContent = "Starting…";
+	form.setAttribute("aria-busy", "true");
+
+	let job;
 	try {
-		const job = await startJob(input.value.trim());
-		show(statusSection);
-		setStatus(job);
+		job = await startJob(value);
+	} catch (error) {
+		showFormError(`${message(error)} Try again.`);
+		return;
+	} finally {
+		submitting = false;
+		button.disabled = false;
+		button.textContent = "Preview repo";
+		form.removeAttribute("aria-busy");
+	}
+
+	show(statusSection);
+	setStatus(job);
+	statusSection.scrollIntoView({ block: "start" });
+
+	try {
 		const done = await pollUntilDone(job.id);
 		setStatus(done);
 		if (done.report) renderReport(done.report);
 	} catch (error) {
-		formError.textContent = error.message;
-		show(formError);
-	} finally {
-		button.disabled = false;
+		showFormError(`${message(error)} Try again.`);
 	}
 });
 
+function validateRepoUrl(value) {
+	if (value === "") return "Enter a public GitHub repository URL.";
+	let url;
+	try {
+		url = new URL(value);
+	} catch {
+		return "That is not a valid URL. Use https://github.com/OWNER/REPO.";
+	}
+	if (url.protocol !== "https:" || url.hostname !== "github.com") {
+		return "repoUrl must be an https://github.com URL";
+	}
+	const parts = url.pathname.split("/").filter(Boolean);
+	const repo = parts[1] ?? "";
+	const name = repo.replace(/\.git$/, "");
+	if (parts.length !== 2 || !parts[0] || !name) {
+		return "repoUrl must look like https://github.com/OWNER/REPO";
+	}
+	if (!OWNER_REPO.test(parts[0]) || !OWNER_REPO.test(name)) {
+		return "repoUrl contains characters that are not allowed in a GitHub owner or repository name";
+	}
+	return null;
+}
+
+function showFormError(text) {
+	formError.textContent = text;
+	show(formError);
+	input.setAttribute("aria-invalid", "true");
+}
+
+function clearFormError() {
+	formError.textContent = "";
+	hide(formError);
+	input.removeAttribute("aria-invalid");
+}
+
+function message(error) {
+	return error instanceof Error && error.message
+		? error.message
+		: "Something went wrong.";
+}
+
 async function startJob(repoUrl) {
-	const res = await fetch("/jobs", {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ repoUrl }),
-	});
-	const body = await res.json();
-	if (!res.ok) throw new Error(body.error ?? `request failed (${res.status})`);
+	let res;
+	try {
+		res = await fetch("/jobs", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl }),
+		});
+	} catch {
+		throw new Error("Cannot reach the server.");
+	}
+	let body = {};
+	try {
+		body = await res.json();
+	} catch {
+		body = {};
+	}
+	if (!res.ok) {
+		throw new Error(
+			typeof body.error === "string"
+				? body.error
+				: `The server returned ${res.status}.`,
+		);
+	}
+	if (!body || typeof body.id !== "string") {
+		throw new Error("The server returned an unexpected response.");
+	}
 	return body;
 }
 
 async function pollUntilDone(id) {
 	for (;;) {
-		const res = await fetch(`/jobs/${encodeURIComponent(id)}`);
-		const job = await res.json();
-		if (!res.ok) throw new Error(job.error ?? `request failed (${res.status})`);
+		let res;
+		try {
+			res = await fetch(`/jobs/${encodeURIComponent(id)}`);
+		} catch {
+			throw new Error("Lost connection to the server while waiting.");
+		}
+		let job;
+		try {
+			job = await res.json();
+		} catch {
+			throw new Error("The server returned an unexpected response.");
+		}
+		if (!res.ok)
+			throw new Error(job.error ?? `The server returned ${res.status}.`);
 		setStatus(job);
 		if (job.lifecycle === "DONE" || job.lifecycle === "EXPIRED") return job;
 		await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
