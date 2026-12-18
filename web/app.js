@@ -780,7 +780,7 @@ function renderBlock(block) {
 			for (const line of block.rows ?? [])
 				body.append(rowFromCells("td", line));
 			table.append(head, body);
-			return table;
+			return scrollWrap(table);
 		}
 		default: {
 			const p = document.createElement("p");
@@ -901,7 +901,14 @@ function buildStepsTable(steps) {
 		body.append(tr);
 	}
 	table.append(head, body);
-	return table;
+	return scrollWrap(table);
+}
+
+function scrollWrap(table) {
+	const wrapper = document.createElement("div");
+	wrapper.className = "table-scroll";
+	wrapper.append(table);
+	return wrapper;
 }
 
 function buildLogViewer(lines, omitted) {
