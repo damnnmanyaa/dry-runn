@@ -1,7 +1,7 @@
 const form = document.querySelector("#repo-form");
 const input = document.querySelector("#repo-url");
 const formError = document.querySelector("#form-error");
-const statusSection = document.querySelector("#status");
+const executionSection = document.querySelector("#execution");
 const resultSection = document.querySelector("#result");
 const previewSection = document.querySelector("#preview");
 
@@ -74,7 +74,7 @@ form.addEventListener("submit", async (event) => {
 	}
 
 	clearFormError();
-	hide(statusSection);
+	hide(executionSection);
 	hide(resultSection);
 	hide(previewSection);
 
@@ -97,14 +97,16 @@ form.addEventListener("submit", async (event) => {
 		form.removeAttribute("aria-busy");
 	}
 
-	show(statusSection);
+	resetExecution();
+	show(executionSection);
 	setStatus(job);
-	statusSection.scrollIntoView({ block: "start" });
+	executionSection.scrollIntoView({ block: "start" });
 
 	try {
-		const done = await pollUntilDone(job.id);
+		const done = await watchJob(job.id);
 		setStatus(done);
-		if (done.report) renderReport(done.report);
+		const report = done.report ?? (await fetchResult(job.id));
+		if (report) renderReport(report);
 	} catch (error) {
 		showFormError(`${message(error)} Try again.`);
 	}
@@ -181,7 +183,43 @@ async function startJob(repoUrl) {
 	return body;
 }
 
-async function pollUntilDone(id) {
+const STAGES = ["CLONING", "DETECTING", "INSTALLING", "BUILDING", "RUNNING"];
+const MAX_LIVE_LOG_LINES = 200;
+
+function isTerminal(lifecycle) {
+	return lifecycle === "DONE" || lifecycle === "EXPIRED";
+}
+
+function watchJob(id) {
+	return new Promise((resolve, reject) => {
+		if (typeof EventSource === "undefined") {
+			fallbackPoll(id).then(resolve, reject);
+			return;
+		}
+		let settled = false;
+		const source = new EventSource(`/jobs/${encodeURIComponent(id)}/events`);
+		source.addEventListener("status", (event) => {
+			const job = JSON.parse(event.data);
+			setStatus(job);
+			if (isTerminal(job.lifecycle)) {
+				settled = true;
+				source.close();
+				resolve(job);
+			}
+		});
+		source.addEventListener("log", (event) => {
+			const entry = JSON.parse(event.data);
+			appendLiveLog(entry.line);
+		});
+		source.onerror = () => {
+			if (settled) return;
+			source.close();
+			fallbackPoll(id).then(resolve, reject);
+		};
+	});
+}
+
+async function fallbackPoll(id) {
 	for (;;) {
 		let res;
 		try {
@@ -198,9 +236,65 @@ async function pollUntilDone(id) {
 		if (!res.ok)
 			throw new Error(job.error ?? `The server returned ${res.status}.`);
 		setStatus(job);
-		if (job.lifecycle === "DONE" || job.lifecycle === "EXPIRED") return job;
+		if (isTerminal(job.lifecycle)) return job;
 		await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
 	}
+}
+
+async function fetchResult(id) {
+	const res = await fetch(`/jobs/${encodeURIComponent(id)}/result`);
+	if (!res.ok) return null;
+	return res.json();
+}
+
+function resetExecution() {
+	document.querySelector("#live-logs").textContent = "";
+	document.querySelector("#exec-commands tbody").replaceChildren();
+	document.querySelector("#exec-errors").replaceChildren();
+	document.querySelector("#exec-ram").textContent = "(not measured yet)";
+}
+
+function appendLiveLog(line) {
+	const logs = document.querySelector("#live-logs");
+	const lines = (logs.textContent ? logs.textContent.split("\n") : []).concat(
+		String(line),
+	);
+	logs.textContent = lines.slice(-MAX_LIVE_LOG_LINES).join("\n");
+	logs.scrollTop = logs.scrollHeight;
+}
+
+function renderStages(lifecycle) {
+	const list = document.querySelector("#stages");
+	list.replaceChildren();
+	const terminal = isTerminal(lifecycle);
+	const current = STAGES.indexOf(lifecycle);
+	for (const [index, stage] of STAGES.entries()) {
+		const state =
+			terminal || (current >= 0 && index < current)
+				? "done"
+				: index === current
+					? "active"
+					: "pending";
+		const li = document.createElement("li");
+		li.dataset.state = state;
+		const symbol = state === "done" ? "✓" : state === "active" ? "›" : "·";
+		const label = state === "active" ? "in progress" : state;
+		li.textContent = `${symbol} ${stage.toLowerCase()} — ${label}`;
+		if (state === "active") li.setAttribute("aria-current", "step");
+		list.append(li);
+	}
+}
+
+function renderExecution(report) {
+	const tbody = document.querySelector("#exec-commands tbody");
+	tbody.replaceChildren();
+	for (const step of report?.executedCommands ?? []) {
+		tbody.append(row(step.phase, step.command, step.status, step.exitCode));
+	}
+	fillList("#exec-errors", report?.errors ?? []);
+	document.querySelector("#exec-ram").textContent = report?.setupRam
+		? formatRam(report.setupRam)
+		: "(not measured yet)";
 }
 
 function renderReport(report) {
@@ -228,6 +322,7 @@ function renderReport(report) {
 	]);
 	document.querySelector("#logs").textContent = report.logs.join("\n");
 	fillList("#errors", report.errors);
+	renderPreview(report.preview);
 	show(resultSection);
 }
 
@@ -251,8 +346,16 @@ function formatRam(ram) {
 
 function setStatus(job) {
 	document.querySelector("#job-id").textContent = job.id;
-	document.querySelector("#lifecycle").textContent = job.lifecycle;
-	document.querySelector("#outcome").textContent = job.outcome ?? "(pending)";
+	document.querySelector("#exec-repo").textContent = job.repoUrl;
+	const lifecycle = document.querySelector("#lifecycle");
+	lifecycle.textContent = job.lifecycle;
+	lifecycle.dataset.state = isTerminal(job.lifecycle) ? "ok" : "checking";
+	const outcome = document.querySelector("#outcome");
+	outcome.textContent = job.outcome ?? "(pending)";
+	outcome.dataset.state =
+		job.outcome === "SUCCESS" ? "ok" : job.outcome ? "warn" : "checking";
+	renderStages(job.lifecycle);
+	renderExecution(job.report);
 }
 
 function fillDefinitionList(selector, entries) {

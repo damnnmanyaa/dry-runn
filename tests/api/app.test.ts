@@ -334,6 +334,40 @@ describe("API", () => {
 		expect(down.service).toBe("ok");
 	});
 
+	it("streams status and log events and ends at a terminal state", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const started = await submit(base);
+		const res = await fetch(`${base}/jobs/${started.id}/events`);
+		expect(res.status).toBe(200);
+		expect(res.headers.get("content-type")).toContain("text/event-stream");
+		const text = await res.text();
+		const events = text
+			.split("\n\n")
+			.filter((block) => block.trim() !== "")
+			.map((block) => {
+				const [eventLine = "", dataLine = ""] = block.split("\n");
+				return {
+					event: eventLine.replace("event: ", ""),
+					data: JSON.parse(dataLine.replace("data: ", "")) as Record<
+						string,
+						unknown
+					>,
+				};
+			});
+		const statuses = events.filter((event) => event.event === "status");
+		expect(statuses.length).toBeGreaterThan(0);
+		expect(statuses.at(-1)?.data.lifecycle).toBe("DONE");
+		expect(statuses.at(-1)?.data.outcome).toBe("SUCCESS");
+		expect(events.some((event) => event.event === "log")).toBe(true);
+	});
+
+	it("returns 404 for events of an unknown job", async () => {
+		const { base } = await startTestApp();
+		const res = await fetch(`${base}/jobs/missing/events`);
+		expect(res.status).toBe(404);
+		expect(await res.json()).toEqual({ error: "job not found" });
+	});
+
 	it("serves the website and nothing else from web/", async () => {
 		const { base } = await startTestApp();
 		const page = await fetch(`${base}/`);
