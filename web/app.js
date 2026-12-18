@@ -247,7 +247,16 @@ async function fetchResult(id) {
 	return res.json();
 }
 
+let lastAnnouncement = "";
+function announce(message) {
+	if (!message || message === lastAnnouncement) return;
+	lastAnnouncement = message;
+	const region = document.querySelector("#sr-status");
+	if (region) region.textContent = message;
+}
+
 function resetExecution() {
+	lastAnnouncement = "";
 	document.querySelector("#live-logs").textContent = "";
 	document.querySelector("#exec-commands tbody").replaceChildren();
 	document.querySelector("#exec-errors").replaceChildren();
@@ -829,7 +838,7 @@ function copyButton(text, label) {
 async function copyToClipboard(text, button) {
 	let ok = false;
 	try {
-		if (navigator.clipboard && navigator.clipboard.writeText) {
+		if (navigator.clipboard?.writeText) {
 			await navigator.clipboard.writeText(text);
 			ok = true;
 		}
@@ -1016,13 +1025,19 @@ function appendHighlightedLine(pre, line, query) {
 }
 
 function renderPreview(preview) {
+	const container = document.querySelector("#preview-link");
+	container.replaceChildren();
 	if (!preview) {
 		hide(previewSection);
 		return;
 	}
-	const link = document.querySelector("#preview-link");
+	const link = document.createElement("a");
 	link.href = preview.url;
+	link.target = "_blank";
+	link.rel = "noopener noreferrer";
 	link.textContent = preview.url;
+	link.setAttribute("aria-label", `Open preview ${preview.url} in a new tab`);
+	container.append(link);
 	document.querySelector("#preview-expiry").textContent =
 		preview.expiresAt ?? "(not set)";
 	show(previewSection);
@@ -1045,6 +1060,13 @@ function setStatus(job) {
 		job.outcome === "SUCCESS" ? "ok" : job.outcome ? "warn" : "checking";
 	renderStages(job.lifecycle);
 	renderExecution(job.report);
+	if (isTerminal(job.lifecycle)) {
+		announce(
+			`Job finished: ${job.lifecycle.toLowerCase()}${job.outcome ? `, ${job.outcome.toLowerCase()}` : ""}.`,
+		);
+	} else {
+		announce(`Job stage: ${job.lifecycle.toLowerCase()}.`);
+	}
 }
 
 function fillList(selector, items) {
@@ -1076,8 +1098,8 @@ function hide(element) {
 }
 
 document.querySelector("#copy-preview").addEventListener("click", () => {
-	const link = document.querySelector("#preview-link");
-	if (link && link.href) {
+	const link = document.querySelector("#preview-link a");
+	if (link?.href) {
 		void copyToClipboard(link.href, document.querySelector("#copy-preview"));
 	}
 });
