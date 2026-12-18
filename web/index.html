@@ -8,14 +8,15 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <main>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <main id="main-content" tabindex="-1">
       <header>
         <h1>Dry-runn</h1>
         <p>Inspect a public GitHub repository before setting it up locally.</p>
         <p class="notice">Development build: the repository runs in a local Docker container. The RAM estimate is uncalibrated and runtime RAM is not measured yet; previews are local only and expire.</p>
       </header>
 
-      <section id="system-status" aria-live="polite">
+      <section id="system-status">
         <h2>System status</h2>
         <dl class="status-list">
           <dt>Service</dt>
@@ -27,6 +28,8 @@
         </dl>
       </section>
 
+      <div id="sr-status" class="sr-only" role="status" aria-atomic="true"></div>
+
       <form id="repo-form" autocomplete="off">
         <label for="repo-url">Public GitHub repository URL</label>
         <div class="row">
@@ -36,7 +39,7 @@
         <p id="form-error" class="error" role="alert" hidden></p>
       </form>
 
-      <section id="execution" hidden aria-live="polite">
+      <section id="execution" hidden>
         <h2>Execution</h2>
         <dl>
           <dt>Repository</dt>
@@ -62,8 +65,8 @@
           </table>
         </div>
 
-        <h3>Live logs</h3>
-        <pre id="live-logs" aria-label="Live logs"></pre>
+        <h3 id="live-logs-title">Live logs</h3>
+        <section aria-labelledby="live-logs-title"><pre id="live-logs"></pre></section>
 
         <h3>Errors and warnings</h3>
         <ul id="exec-errors"></ul>
@@ -72,7 +75,7 @@
       <section id="preview" hidden>
         <h2>Preview</h2>
         <p class="banner">Untrusted preview: this page comes from a running repository. Do not enter passwords or personal data.</p>
-        <p><a id="preview-link" target="_blank" rel="noopener noreferrer"></a> <button type="button" id="copy-preview" class="copy-button">Copy link</button></p>
+        <p><span id="preview-link"></span> <button type="button" id="copy-preview" class="copy-button">Copy link</button></p>
         <p>Expires at: <span id="preview-expiry"></span></p>
       </section>
 
