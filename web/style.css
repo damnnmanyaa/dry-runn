@@ -258,7 +258,7 @@ section {
 }
 
 #execution,
-#result,
+#report,
 #preview {
 	border: var(--border-width) solid var(--color-border);
 	border-radius: var(--radius-md);
@@ -291,4 +291,67 @@ section {
 #live-logs {
 	max-height: 18rem;
 	overflow-y: auto;
+}
+
+.report-header {
+	border: var(--border-width) solid var(--color-border);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-raised);
+	padding: var(--space-4);
+	margin-bottom: var(--space-4);
+}
+
+.report-header h3 {
+	margin-top: 0;
+}
+
+#report-nav ol {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	list-style: none;
+	margin: 0 0 var(--space-4);
+	padding: 0;
+}
+
+#report-nav a {
+	display: inline-block;
+	padding: var(--space-1) var(--space-3);
+	border: var(--border-width) solid var(--color-border-strong);
+	border-radius: var(--radius-pill);
+	color: var(--color-text);
+	font-size: var(--text-sm);
+	text-decoration: none;
+}
+
+#report-nav a:hover,
+#report-nav a[aria-current="true"] {
+	border-color: var(--color-accent);
+	color: var(--color-accent);
+}
+
+#report-nav a.nav-unavailable {
+	color: var(--color-text-muted);
+	border-style: dashed;
+}
+
+.report-section {
+	border: var(--border-width) solid var(--color-border);
+	border-radius: var(--radius-md);
+	background: var(--color-surface);
+	padding: var(--space-4);
+	margin-bottom: var(--space-4);
+}
+
+.report-section h3 {
+	margin-top: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+}
+
+.report-reason {
+	color: var(--color-text-muted);
+	margin-bottom: 0;
 }
