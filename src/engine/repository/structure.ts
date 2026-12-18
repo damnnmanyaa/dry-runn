@@ -34,7 +34,7 @@ export const IGNORED_DIRECTORIES = [
 
 const IGNORED = new Set<string>(IGNORED_DIRECTORIES);
 
-const DIRECTORY_PURPOSES: Record<string, string> = {
+export const DIRECTORY_PURPOSES: Record<string, string> = {
 	src: "application source code",
 	app: "application code or routes",
 	pages: "page-based routes",
