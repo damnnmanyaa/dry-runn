@@ -74,33 +74,11 @@
         <p>Expires at: <span id="preview-expiry"></span></p>
       </section>
 
-      <section id="result" hidden>
-        <h2>Result</h2>
-        <p id="summary" class="summary"></p>
-
-        <h3>Repository</h3>
-        <dl id="repository"></dl>
-
-        <h3>Description</h3>
-        <p id="description"></p>
-
-        <h3>Detected commands</h3>
-        <ul id="detected"></ul>
-
-        <h3>Executed commands</h3>
-        <table id="executed">
-          <thead><tr><th>Phase</th><th>Command</th><th>Status</th><th>Exit code</th></tr></thead>
-          <tbody></tbody>
-        </table>
-
-        <h3>RAM</h3>
-        <dl id="ram"></dl>
-
-        <h3>Logs</h3>
-        <pre id="logs"></pre>
-
-        <h3>Errors</h3>
-        <ul id="errors"></ul>
+      <section id="report" hidden aria-labelledby="report-title">
+        <h2 id="report-title">Report</h2>
+        <header id="report-header" class="report-header"></header>
+        <nav id="report-nav" aria-label="Report sections"></nav>
+        <div id="report-sections"></div>
       </section>
     </main>
     <script type="module" src="/app.js"></script>

@@ -2,7 +2,7 @@ const form = document.querySelector("#repo-form");
 const input = document.querySelector("#repo-url");
 const formError = document.querySelector("#form-error");
 const executionSection = document.querySelector("#execution");
-const resultSection = document.querySelector("#result");
+const resultSection = document.querySelector("#report");
 const previewSection = document.querySelector("#preview");
 
 const POLL_INTERVAL_MS = 500;
@@ -106,7 +106,7 @@ form.addEventListener("submit", async (event) => {
 		const done = await watchJob(job.id);
 		setStatus(done);
 		const report = done.report ?? (await fetchResult(job.id));
-		if (report) renderReport(report);
+		if (report) renderReport(report, done);
 	} catch (error) {
 		showFormError(`${message(error)} Try again.`);
 	}
@@ -297,33 +297,528 @@ function renderExecution(report) {
 		: "(not measured yet)";
 }
 
-function renderReport(report) {
-	document.querySelector("#summary").textContent = report.summary;
-	fillDefinitionList("#repository", [
-		["URL", report.repository.url],
-		["Default branch", report.repository.defaultBranch],
-		["Commit SHA", report.repository.commitSha],
-		["Project type", report.repository.projectType],
-	]);
-	document.querySelector("#description").textContent = report.description
-		? `${report.description.text} (source: ${report.description.sourceBasis})`
-		: "(none)";
-	fillList("#detected", report.detectedCommands);
+const UNAVAILABLE = "Unavailable";
 
-	const tbody = document.querySelector("#executed tbody");
-	tbody.replaceChildren();
-	for (const step of report.executedCommands) {
-		tbody.append(row(step.phase, step.command, step.status, step.exitCode));
+function repoDisplayName(url) {
+	try {
+		const parts = new URL(url).pathname.split("/").filter(Boolean);
+		return parts.length >= 2
+			? `${parts[0]}/${parts[1].replace(/\.git$/, "")}`
+			: url;
+	} catch {
+		return url;
 	}
+}
 
-	fillDefinitionList("#ram", [
-		["Setup RAM", formatRam(report.setupRam)],
-		["Runtime RAM", formatRam(report.runtimeRam)],
-	]);
-	document.querySelector("#logs").textContent = report.logs.join("\n");
-	fillList("#errors", report.errors);
+function buildReportView(report, job) {
+	if (report && typeof report.schemaVersion === "string") {
+		return viewFromV1(report, job);
+	}
+	return viewFromJobReport(report, job);
+}
+
+function viewFromJobReport(report, job) {
+	const ramText = (ram, reason) =>
+		ram
+			? `${ram.value} ${ram.unit} — ${ram.method}. ${ram.caveat}`
+			: `${UNAVAILABLE}: ${reason}`;
+	const hasCommands = report.detectedCommands.length > 0;
+	const sections = [
+		{
+			id: "overview",
+			title: "Project overview",
+			available: true,
+			blocks: [
+				{ type: "text", text: report.summary },
+				{
+					type: "definitionList",
+					items: [
+						[
+							"Description",
+							report.description
+								? `${report.description.text} (source: ${report.description.sourceBasis})`
+								: `${UNAVAILABLE}: repository documentation is not analysed yet (planned for Epic 3).`,
+						],
+						["Intended users", `${UNAVAILABLE}: not analysed yet.`],
+					],
+				},
+			],
+		},
+		{
+			id: "stack",
+			title: "Technology stack",
+			available: false,
+			reason:
+				"Not analysed yet. Technology detection with evidence files is planned for Epic 3.",
+		},
+		{
+			id: "architecture",
+			title: "Architecture and structure",
+			available: false,
+			reason:
+				"Not analysed yet. Directory, entry-point and module analysis is planned for Epic 3.",
+		},
+		{
+			id: "requirements",
+			title: "System requirements",
+			available: true,
+			blocks: [
+				{
+					type: "definitionList",
+					items: [
+						[
+							"Setup RAM",
+							ramText(report.setupRam, "no setup run was measured"),
+						],
+						[
+							"Runtime RAM",
+							ramText(
+								report.runtimeRam,
+								"runtime is not measured yet (planned for Epic 5)",
+							),
+						],
+						["Disk and CPU", `${UNAVAILABLE}: not measured.`],
+					],
+				},
+			],
+		},
+		{
+			id: "setup",
+			title: "Local setup",
+			available: hasCommands,
+			reason: "No setup commands were detected for this repository.",
+			blocks: hasCommands
+				? [
+						{ type: "text", text: "Commands detected from repository files:" },
+						{ type: "list", items: report.detectedCommands },
+					]
+				: [],
+		},
+		{
+			id: "environment",
+			title: "Environment and configuration",
+			available: false,
+			reason:
+				"Not analysed yet. Environment files and variable names (never values) are planned for Epic 3.",
+		},
+		{
+			id: "contribution",
+			title: "Contribution information",
+			available: false,
+			reason:
+				"Not analysed yet. CONTRIBUTING, LICENSE, templates and workflows are planned for Epic 3.",
+		},
+		{
+			id: "execution",
+			title: "Execution results",
+			available: true,
+			blocks: [
+				{
+					type: "table",
+					columns: ["Phase", "Command", "Status", "Exit code"],
+					rows: report.executedCommands.map((step) => [
+						step.phase,
+						step.command,
+						step.status,
+						String(step.exitCode ?? "—"),
+					]),
+				},
+				{ type: "text", text: "Logs" },
+				{ type: "pre", text: report.logs.join("\n") },
+				{
+					type: "text",
+					text: report.preview
+						? `Local preview: ${report.preview.url} (expires ${report.preview.expiresAt ?? "unknown"})`
+						: "No preview started for this run.",
+				},
+			],
+		},
+		{
+			id: "issues",
+			title: "Issues and warnings",
+			available: true,
+			blocks: report.errors.length
+				? [{ type: "list", items: report.errors }]
+				: [
+						{
+							type: "text",
+							text: "No errors reported. Unconfirmed warnings are not generated yet (planned for Epic 6).",
+						},
+					],
+		},
+		{
+			id: "notes",
+			title: "Developer notes",
+			available: false,
+			reason:
+				"Not generated yet. Evidence-backed notes and AI explanations are planned for Epic 6.",
+		},
+	];
+	return {
+		header: {
+			title: repoDisplayName(report.repository.url),
+			repoUrl: report.repository.url,
+			branch: report.repository.defaultBranch,
+			commit: report.repository.commitSha,
+			projectType: report.repository.projectType,
+			outcome: job?.outcome ?? null,
+		},
+		sections,
+	};
+}
+
+function reportedText(field, fallback = UNAVAILABLE) {
+	if (!field || field.status === "unavailable" || field.value === null)
+		return fallback;
+	if (Array.isArray(field.value))
+		return field.value.length ? field.value.join(", ") : fallback;
+	if (typeof field.value === "object") return JSON.stringify(field.value);
+	return String(field.value);
+}
+
+function viewFromV1(report, job) {
+	const repo = report.header.repository;
+	const resource = (value) =>
+		value && value.kind !== "unavailable" && value.value !== null
+			? `${value.value} ${value.unit} (${value.kind}) — ${value.method}. ${value.caveat}`
+			: `${UNAVAILABLE}: ${value?.caveat || "not measured"}`;
+	const stackNames = Object.values(report.stack.categories)
+		.flat()
+		.map((tech) => tech.name);
+	const sections = [
+		{
+			id: "overview",
+			title: "Project overview",
+			available: report.overview.purpose.status !== "unavailable",
+			reason: report.overview.purpose.note ?? "Not analysed yet.",
+			blocks: [
+				{
+					type: "text",
+					text: reportedText(
+						report.overview.purpose,
+						`${UNAVAILABLE}: not analysed yet.`,
+					),
+				},
+				{
+					type: "list",
+					items: report.overview.primaryFunctionality.value ?? [],
+				},
+			],
+		},
+		{
+			id: "stack",
+			title: "Technology stack",
+			available: stackNames.length > 0,
+			reason: "No technologies detected.",
+			blocks: stackNames.length ? [{ type: "list", items: stackNames }] : [],
+		},
+		{
+			id: "architecture",
+			title: "Architecture and structure",
+			available: report.architecture.entryPoints.status !== "unavailable",
+			reason: "Not analysed yet.",
+			blocks: [
+				{
+					type: "definitionList",
+					items: [
+						["Entry points", reportedText(report.architecture.entryPoints)],
+						[
+							"Important files",
+							report.architecture.importantFiles
+								.map((file) => file.path)
+								.join(", ") || UNAVAILABLE,
+						],
+					],
+				},
+			],
+		},
+		{
+			id: "requirements",
+			title: "System requirements",
+			available: true,
+			blocks: [
+				{
+					type: "definitionList",
+					items: [
+						[
+							"Setup RAM (measured peak)",
+							resource(report.requirements.setupRam.measuredPeak),
+						],
+						[
+							"Setup RAM (local estimate)",
+							resource(report.requirements.setupRam.localEstimate),
+						],
+						["Runtime RAM", resource(report.requirements.runtimeRam)],
+					],
+				},
+			],
+		},
+		{
+			id: "setup",
+			title: "Local setup",
+			available: report.setup.steps.length > 0,
+			reason: "No setup steps detected.",
+			blocks: report.setup.steps.length
+				? [
+						{
+							type: "list",
+							items: report.setup.steps.map(
+								(step) =>
+									`${step.order}. ${step.title}: ${reportedText(step.command, "(no command)")}`,
+							),
+						},
+					]
+				: [],
+		},
+		{
+			id: "environment",
+			title: "Environment and configuration",
+			available:
+				report.environment.files.status !== "unavailable" ||
+				report.environment.variables.length > 0,
+			reason: "Not analysed yet.",
+			blocks: [
+				{
+					type: "definitionList",
+					items: [
+						["Environment files", reportedText(report.environment.files)],
+						[
+							"Variables",
+							report.environment.variables
+								.map((variable) => variable.name)
+								.join(", ") || UNAVAILABLE,
+						],
+					],
+				},
+			],
+		},
+		{
+			id: "contribution",
+			title: "Contribution information",
+			available: report.contribution.files.length > 0,
+			reason: "Not analysed yet.",
+			blocks: report.contribution.files.length
+				? [
+						{
+							type: "list",
+							items: report.contribution.files.map(
+								(file) =>
+									`${file.path}: ${file.present.value ? "present" : "missing"}`,
+							),
+						},
+					]
+				: [],
+		},
+		{
+			id: "execution",
+			title: "Execution results",
+			available: true,
+			blocks: [
+				{
+					type: "table",
+					columns: ["Phase", "Command", "Status", "Exit code"],
+					rows: report.execution.steps.map((step) => [
+						step.phase,
+						step.command,
+						step.status,
+						String(step.exitCode ?? "—"),
+					]),
+				},
+				{ type: "pre", text: report.execution.logs.lines.join("\n") },
+			],
+		},
+		{
+			id: "issues",
+			title: "Issues and warnings",
+			available: true,
+			blocks: report.issues.length
+				? [
+						{
+							type: "list",
+							items: report.issues.map(
+								(issue) => `[${issue.severity}] ${issue.message}`,
+							),
+						},
+					]
+				: [{ type: "text", text: "No issues reported." }],
+		},
+		{
+			id: "notes",
+			title: "Developer notes",
+			available:
+				report.developerNotes.length > 0 || report.aiExplanations.length > 0,
+			reason: "No notes generated.",
+			blocks: [
+				{
+					type: "list",
+					items: report.developerNotes.map(
+						(note) =>
+							`${note.kind === "suggestion" ? "Suggestion" : "Fact"}: ${note.text}`,
+					),
+				},
+				{
+					type: "list",
+					items: report.aiExplanations.map(
+						(item) => `AI explanation (${item.section}): ${item.text}`,
+					),
+				},
+			],
+		},
+	];
+	return {
+		header: {
+			title: `${repo.owner}/${repo.name}`,
+			repoUrl: repo.url,
+			branch: repo.defaultBranch,
+			commit: repo.commitSha,
+			projectType:
+				reportedText(report.overview.purpose) === UNAVAILABLE ? null : null,
+			outcome: job?.outcome ?? reportedText(report.header.overall, "(pending)"),
+		},
+		sections,
+	};
+}
+
+function renderReport(report, job) {
+	const view = buildReportView(report, job);
+	renderReportHeader(view.header);
+	renderReportNav(view.sections);
+	renderReportSections(view.sections);
 	renderPreview(report.preview);
 	show(resultSection);
+}
+
+function renderReportHeader(header) {
+	const element = document.querySelector("#report-header");
+	element.replaceChildren();
+	const title = document.createElement("h3");
+	title.textContent = header.title;
+	element.append(title);
+	element.append(
+		buildDefinitionList([
+			["Repository", header.repoUrl],
+			["Default branch", header.branch || "unknown"],
+			["Commit SHA", header.commit || "unknown"],
+			["Project type", header.projectType ?? UNAVAILABLE],
+			["Outcome", header.outcome ?? "(pending)"],
+		]),
+	);
+}
+
+function renderReportNav(sections) {
+	const nav = document.querySelector("#report-nav");
+	nav.replaceChildren();
+	const list = document.createElement("ol");
+	for (const section of sections) {
+		const li = document.createElement("li");
+		const link = document.createElement("a");
+		link.href = `#report-${section.id}`;
+		link.textContent = section.available
+			? section.title
+			: `${section.title} · ${UNAVAILABLE.toLowerCase()}`;
+		if (!section.available) link.className = "nav-unavailable";
+		link.addEventListener("click", () => {
+			for (const other of nav.querySelectorAll("a"))
+				other.removeAttribute("aria-current");
+			link.setAttribute("aria-current", "true");
+		});
+		li.append(link);
+		list.append(li);
+	}
+	nav.append(list);
+}
+
+function renderReportSections(sections) {
+	const container = document.querySelector("#report-sections");
+	container.replaceChildren();
+	for (const section of sections) {
+		const element = document.createElement("section");
+		element.id = `report-${section.id}`;
+		element.className = "report-section";
+		const heading = document.createElement("h3");
+		heading.textContent = section.title;
+		if (!section.available) {
+			const badge = document.createElement("span");
+			badge.className = "badge";
+			badge.dataset.state = "warn";
+			badge.textContent = UNAVAILABLE.toLowerCase();
+			heading.append(" ", badge);
+		}
+		element.append(heading);
+		if (!section.available) {
+			const reason = document.createElement("p");
+			reason.className = "report-reason";
+			reason.textContent = section.reason ?? "Not available yet.";
+			element.append(reason);
+		}
+		for (const block of section.blocks ?? []) {
+			element.append(renderBlock(block));
+		}
+		container.append(element);
+	}
+}
+
+function renderBlock(block) {
+	switch (block.type) {
+		case "text": {
+			const p = document.createElement("p");
+			p.textContent = block.text;
+			return p;
+		}
+		case "list": {
+			const list = document.createElement("ul");
+			for (const item of block.items ?? []) {
+				const li = document.createElement("li");
+				li.textContent = item;
+				list.append(li);
+			}
+			return list;
+		}
+		case "definitionList":
+			return buildDefinitionList(block.items ?? []);
+		case "pre": {
+			const pre = document.createElement("pre");
+			pre.textContent = block.text;
+			return pre;
+		}
+		case "table": {
+			const table = document.createElement("table");
+			const head = document.createElement("thead");
+			head.append(rowFromCells("th", block.columns ?? []));
+			const body = document.createElement("tbody");
+			for (const line of block.rows ?? [])
+				body.append(rowFromCells("td", line));
+			table.append(head, body);
+			return table;
+		}
+		default: {
+			const p = document.createElement("p");
+			p.textContent = "";
+			return p;
+		}
+	}
+}
+
+function rowFromCells(tag, cells) {
+	const tr = document.createElement("tr");
+	for (const cell of cells) {
+		const element = document.createElement(tag);
+		element.textContent = cell ?? "—";
+		tr.append(element);
+	}
+	return tr;
+}
+
+function buildDefinitionList(entries) {
+	const list = document.createElement("dl");
+	for (const [term, value] of entries) {
+		const dt = document.createElement("dt");
+		const dd = document.createElement("dd");
+		dt.textContent = term;
+		dd.textContent = value ?? "(none)";
+		list.append(dt, dd);
+	}
+	return list;
 }
 
 function renderPreview(preview) {
@@ -356,18 +851,6 @@ function setStatus(job) {
 		job.outcome === "SUCCESS" ? "ok" : job.outcome ? "warn" : "checking";
 	renderStages(job.lifecycle);
 	renderExecution(job.report);
-}
-
-function fillDefinitionList(selector, entries) {
-	const list = document.querySelector(selector);
-	list.replaceChildren();
-	for (const [term, value] of entries) {
-		const dt = document.createElement("dt");
-		const dd = document.createElement("dd");
-		dt.textContent = term;
-		dd.textContent = value ?? "(none)";
-		list.append(dt, dd);
-	}
 }
 
 function fillList(selector, items) {
