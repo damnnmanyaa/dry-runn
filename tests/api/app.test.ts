@@ -377,6 +377,7 @@ describe("API", () => {
 		expect(html).toContain("Dry-runn");
 		expect(html).toContain("System status");
 		expect(html).toContain('id="report-nav"');
+		expect(html).toContain('id="copy-preview"');
 		expect((await fetch(`${base}/app.js`)).status).toBe(200);
 		expect((await fetch(`${base}/style.css`)).status).toBe(200);
 		const tokens = await fetch(`${base}/tokens.css`);

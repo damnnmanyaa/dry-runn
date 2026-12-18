@@ -355,3 +355,84 @@ section {
 	color: var(--color-text-muted);
 	margin-bottom: 0;
 }
+
+.copy-button {
+	padding: var(--space-1) var(--space-2);
+	font: inherit;
+	font-size: var(--text-xs);
+	color: var(--color-text);
+	background: var(--color-surface-raised);
+	border: var(--border-width) solid var(--color-border-strong);
+	border-radius: var(--radius-sm);
+	cursor: pointer;
+}
+
+.copy-button:hover {
+	border-color: var(--color-accent);
+	color: var(--color-accent);
+}
+
+.copy-button[data-state="ok"] {
+	border-color: var(--color-success);
+	color: var(--color-success);
+}
+
+.copy-button[data-state="error"] {
+	border-color: var(--color-error);
+	color: var(--color-error);
+}
+
+.command-list {
+	list-style: none;
+	padding-left: 0;
+}
+
+.command-list li {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex-wrap: wrap;
+	padding: var(--space-1) 0;
+}
+
+.log-viewer {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.log-toggle {
+	align-self: flex-start;
+}
+
+.log-controls {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	flex-wrap: wrap;
+	font-size: var(--text-sm);
+}
+
+.log-controls input[type="search"] {
+	padding: var(--space-1) var(--space-2);
+	font: inherit;
+	color: var(--color-text);
+	background: var(--color-surface);
+	border: var(--border-width) solid var(--color-border-strong);
+	border-radius: var(--radius-sm);
+}
+
+.log-count {
+	color: var(--color-text-muted);
+}
+
+mark {
+	background: var(--color-accent);
+	color: var(--color-accent-ink);
+	padding: 0 2px;
+	border-radius: var(--radius-sm);
+}
+
+.log-empty {
+	color: var(--color-text-muted);
+}

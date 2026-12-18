@@ -390,7 +390,7 @@ function viewFromJobReport(report, job) {
 			blocks: hasCommands
 				? [
 						{ type: "text", text: "Commands detected from repository files:" },
-						{ type: "list", items: report.detectedCommands },
+						{ type: "commandList", commands: report.detectedCommands },
 					]
 				: [],
 		},
@@ -413,18 +413,8 @@ function viewFromJobReport(report, job) {
 			title: "Execution results",
 			available: true,
 			blocks: [
-				{
-					type: "table",
-					columns: ["Phase", "Command", "Status", "Exit code"],
-					rows: report.executedCommands.map((step) => [
-						step.phase,
-						step.command,
-						step.status,
-						String(step.exitCode ?? "—"),
-					]),
-				},
-				{ type: "text", text: "Logs" },
-				{ type: "pre", text: report.logs.join("\n") },
+				{ type: "stepsTable", steps: report.executedCommands },
+				{ type: "logs", lines: report.logs },
 				{
 					type: "text",
 					text: report.preview
@@ -614,17 +604,12 @@ function viewFromV1(report, job) {
 			title: "Execution results",
 			available: true,
 			blocks: [
+				{ type: "stepsTable", steps: report.execution.steps },
 				{
-					type: "table",
-					columns: ["Phase", "Command", "Status", "Exit code"],
-					rows: report.execution.steps.map((step) => [
-						step.phase,
-						step.command,
-						step.status,
-						String(step.exitCode ?? "—"),
-					]),
+					type: "logs",
+					lines: report.execution.logs.lines,
+					omitted: report.execution.logs.omittedLineCount,
 				},
-				{ type: "pre", text: report.execution.logs.lines.join("\n") },
 			],
 		},
 		{
@@ -781,6 +766,12 @@ function renderBlock(block) {
 			pre.textContent = block.text;
 			return pre;
 		}
+		case "commandList":
+			return buildCommandList(block.commands ?? []);
+		case "stepsTable":
+			return buildStepsTable(block.steps ?? []);
+		case "logs":
+			return buildLogViewer(block.lines ?? [], block.omitted ?? 0);
 		case "table": {
 			const table = document.createElement("table");
 			const head = document.createElement("thead");
@@ -819,6 +810,202 @@ function buildDefinitionList(entries) {
 		list.append(dt, dd);
 	}
 	return list;
+}
+
+let logViewerCounter = 0;
+
+function copyButton(text, label) {
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "copy-button";
+	button.textContent = "Copy";
+	button.setAttribute("aria-label", label);
+	button.addEventListener("click", () => {
+		void copyToClipboard(text, button);
+	});
+	return button;
+}
+
+async function copyToClipboard(text, button) {
+	let ok = false;
+	try {
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			await navigator.clipboard.writeText(text);
+			ok = true;
+		}
+	} catch {
+		ok = false;
+	}
+	if (!ok) ok = legacyCopy(text);
+	button.textContent = ok ? "Copied ✓" : "Copy failed";
+	button.dataset.state = ok ? "ok" : "error";
+	setTimeout(() => {
+		button.textContent = "Copy";
+		delete button.dataset.state;
+	}, 1600);
+}
+
+function legacyCopy(text) {
+	const area = document.createElement("textarea");
+	area.value = text;
+	area.setAttribute("readonly", "");
+	area.style.position = "fixed";
+	area.style.opacity = "0";
+	document.body.append(area);
+	area.select();
+	let ok = false;
+	try {
+		ok = document.execCommand("copy");
+	} catch {
+		ok = false;
+	}
+	area.remove();
+	return ok;
+}
+
+function buildCommandList(commands) {
+	const list = document.createElement("ul");
+	list.className = "command-list";
+	for (const command of commands) {
+		const li = document.createElement("li");
+		const code = document.createElement("code");
+		code.textContent = command;
+		li.append(code, " ", copyButton(command, `Copy command ${command}`));
+		list.append(li);
+	}
+	return list;
+}
+
+function buildStepsTable(steps) {
+	const table = document.createElement("table");
+	const head = document.createElement("thead");
+	head.append(rowFromCells("th", ["Phase", "Command", "Status", "Exit code"]));
+	const body = document.createElement("tbody");
+	for (const step of steps) {
+		const tr = document.createElement("tr");
+		const phase = document.createElement("td");
+		phase.textContent = step.phase;
+		const command = document.createElement("td");
+		const code = document.createElement("code");
+		code.textContent = step.command;
+		command.append(
+			code,
+			" ",
+			copyButton(step.command, `Copy command ${step.command}`),
+		);
+		const status = document.createElement("td");
+		status.textContent = step.status;
+		const exit = document.createElement("td");
+		exit.textContent = step.exitCode === null ? "—" : String(step.exitCode);
+		tr.append(phase, command, status, exit);
+		body.append(tr);
+	}
+	table.append(head, body);
+	return table;
+}
+
+function buildLogViewer(lines, omitted) {
+	logViewerCounter += 1;
+	const preId = `log-viewer-${logViewerCounter}`;
+	const wrapper = document.createElement("div");
+	wrapper.className = "log-viewer";
+
+	const summary = `${lines.length} lines${omitted ? `, ${omitted} omitted` : ""}`;
+	const toggle = document.createElement("button");
+	toggle.type = "button";
+	toggle.className = "log-toggle";
+	toggle.setAttribute("aria-expanded", "false");
+	toggle.setAttribute("aria-controls", preId);
+	toggle.textContent = `Show logs (${summary})`;
+
+	const controls = document.createElement("div");
+	controls.className = "log-controls";
+	controls.hidden = true;
+
+	const search = document.createElement("input");
+	search.type = "search";
+	search.placeholder = "Search logs";
+	search.setAttribute("aria-label", "Search logs");
+
+	const onlyLabel = document.createElement("label");
+	const only = document.createElement("input");
+	only.type = "checkbox";
+	onlyLabel.append(only, " Only matching lines");
+
+	const count = document.createElement("span");
+	count.className = "log-count";
+	count.setAttribute("aria-live", "polite");
+	controls.append(search, onlyLabel, count);
+
+	const pre = document.createElement("pre");
+	pre.id = preId;
+	pre.hidden = true;
+
+	const draw = () => {
+		const query = search.value.trim();
+		const lower = query.toLowerCase();
+		pre.replaceChildren();
+		let shown = 0;
+		let matched = 0;
+		for (const line of lines) {
+			const isMatch = lower !== "" && line.toLowerCase().includes(lower);
+			if (lower !== "") {
+				if (isMatch) matched += 1;
+				if (only.checked && !isMatch) continue;
+			}
+			shown += 1;
+			appendHighlightedLine(pre, line, query);
+		}
+		if (shown === 0) {
+			const empty = document.createElement("span");
+			empty.className = "log-empty";
+			empty.textContent = "(no matching lines)";
+			pre.append(empty);
+		}
+		count.textContent =
+			lower === ""
+				? `${shown} lines shown`
+				: `${matched} matching ${matched === 1 ? "line" : "lines"} of ${lines.length}${only.checked ? ` (${shown} shown)` : ""}`;
+	};
+
+	toggle.addEventListener("click", () => {
+		const open = toggle.getAttribute("aria-expanded") === "true";
+		toggle.setAttribute("aria-expanded", String(!open));
+		controls.hidden = open;
+		pre.hidden = open;
+		toggle.textContent = open
+			? `Show logs (${summary})`
+			: `Hide logs (${summary})`;
+		if (!open) draw();
+	});
+	search.addEventListener("input", draw);
+	only.addEventListener("change", draw);
+
+	wrapper.append(toggle, controls, pre);
+	return wrapper;
+}
+
+function appendHighlightedLine(pre, line, query) {
+	if (query === "") {
+		pre.append(document.createTextNode(`${line}\n`));
+		return;
+	}
+	const lowerLine = line.toLowerCase();
+	const lowerQuery = query.toLowerCase();
+	let index = 0;
+	for (;;) {
+		const found = lowerLine.indexOf(lowerQuery, index);
+		if (found === -1) break;
+		if (found > index)
+			pre.append(document.createTextNode(line.slice(index, found)));
+		const mark = document.createElement("mark");
+		mark.textContent = line.slice(found, found + query.length);
+		pre.append(mark);
+		index = found + query.length;
+	}
+	if (index < line.length)
+		pre.append(document.createTextNode(line.slice(index)));
+	pre.append(document.createTextNode("\n"));
 }
 
 function renderPreview(preview) {
@@ -880,3 +1067,10 @@ function show(element) {
 function hide(element) {
 	element.hidden = true;
 }
+
+document.querySelector("#copy-preview").addEventListener("click", () => {
+	const link = document.querySelector("#preview-link");
+	if (link && link.href) {
+		void copyToClipboard(link.href, document.querySelector("#copy-preview"));
+	}
+});
