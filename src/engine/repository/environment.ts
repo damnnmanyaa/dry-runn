@@ -102,7 +102,7 @@ export function detectEnvironmentVariables(
 		if (content === undefined) continue;
 		for (const entry of parseExampleFile(content)) {
 			const existing = documented.get(entry.name);
-			if (existing && existing.comment) continue;
+			if (existing?.comment) continue;
 			documented.set(entry.name, {
 				path: examplePath,
 				comment: entry.comment,
