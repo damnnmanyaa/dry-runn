@@ -124,7 +124,7 @@ Rules:
 
 ## 3. Endpoints required by later Epics
 
-Each entry names the Epic that needs it. `GET /status` is implemented in F2.1; the rest are not implemented yet.
+Each entry names the Epic that needs it. `GET /status` is implemented in F2.1 and `GET /jobs/:id/events` in F2.3; the rest are not implemented yet.
 
 ### 3.1 `GET /status` — E2 (landing page status indicators) — implemented in F2.1
 
@@ -136,7 +136,7 @@ Each entry names the Epic that needs it. `GET /status` is implemented in F2.1; t
 - `preview`: `local_only` today; `public` is a future decision (D14), not a value to invent.
 - 200 always; the body, not the status code, reports degraded availability.
 
-### 3.2 `GET /jobs/:id/events` — E2 (execution screen, live logs)
+### 3.2 `GET /jobs/:id/events` — E2 (execution screen, live logs) — implemented in F2.3
 
 Server-Sent Events stream.
 

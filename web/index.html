@@ -36,10 +36,35 @@
         <p id="form-error" class="error" role="alert" hidden></p>
       </form>
 
-      <section id="status" hidden aria-live="polite">
-        <h2>Job <code id="job-id"></code></h2>
-        <p>Lifecycle: <span id="lifecycle" class="badge"></span></p>
-        <p>Outcome: <span id="outcome" class="badge"></span></p>
+      <section id="execution" hidden aria-live="polite">
+        <h2>Execution</h2>
+        <dl>
+          <dt>Repository</dt>
+          <dd id="exec-repo"></dd>
+          <dt>Job</dt>
+          <dd><code id="job-id"></code></dd>
+          <dt>Stage</dt>
+          <dd><span id="lifecycle" class="badge"></span></dd>
+          <dt>Outcome</dt>
+          <dd><span id="outcome" class="badge"></span></dd>
+          <dt>Setup RAM</dt>
+          <dd id="exec-ram">(not measured yet)</dd>
+        </dl>
+
+        <h3>Stages</h3>
+        <ol id="stages" class="stages"></ol>
+
+        <h3>Commands attempted</h3>
+        <table id="exec-commands">
+          <thead><tr><th>Phase</th><th>Command</th><th>Status</th><th>Exit code</th></tr></thead>
+          <tbody></tbody>
+        </table>
+
+        <h3>Live logs</h3>
+        <pre id="live-logs" aria-label="Live logs"></pre>
+
+        <h3>Errors and warnings</h3>
+        <ul id="exec-errors"></ul>
       </section>
 
       <section id="preview" hidden>
