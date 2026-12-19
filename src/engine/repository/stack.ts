@@ -466,7 +466,14 @@ export function detectTechnologyStack(
 	if (manifest) detectFromManifest(manifest, add);
 	for (const lockfile of LOCKFILES) {
 		if (!paths.has(lockfile.file)) continue;
-		if (index.has(`package_manager:${lockfile.manager}`)) continue;
+		if (manifest?.packageManager) {
+			if (manifest.packageManager.name !== lockfile.manager) {
+				notes.push(
+					`packageManager field declares ${manifest.packageManager.name} but lockfile ${lockfile.file} suggests ${lockfile.manager}; using ${manifest.packageManager.name} from the packageManager field`,
+				);
+			}
+			continue;
+		}
 		add("package_manager", {
 			name: lockfile.manager,
 			version: unavailable("version not declared"),

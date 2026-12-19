@@ -217,6 +217,22 @@ describe("detectTechnologyStack", () => {
 		expect(analysis.notes).toEqual([]);
 	});
 
+	it("lets the packageManager field win over a conflicting lockfile", () => {
+		const analysis = detectTechnologyStack({
+			paths: ["package.json", "package-lock.json"],
+			files: {
+				"package.json": JSON.stringify({
+					packageManager: "pnpm@9.0.0",
+					scripts: {},
+				}),
+			},
+		});
+		expect(names(analysis, "package_manager")).toEqual(["pnpm"]);
+		expect(byName(analysis, "package_manager")[0]?.version.value).toBe("9.0.0");
+		expect(analysis.notes.join(" ")).toMatch(/declares pnpm/);
+		expect(analysis.notes.join(" ")).toMatch(/package-lock\.json suggests npm/);
+	});
+
 	it("records a note when the package manager cannot be determined", () => {
 		const analysis = detectTechnologyStack({
 			paths: ["package.json"],
