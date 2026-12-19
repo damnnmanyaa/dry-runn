@@ -3,6 +3,7 @@ import type {
 	PackageManager,
 	PackageManagerChoice,
 	SetupPlan,
+	WorkspaceInfo,
 } from "./types.js";
 
 export const LOCKFILES: Record<string, PackageManager> = {
@@ -11,7 +12,23 @@ export const LOCKFILES: Record<string, PackageManager> = {
 	"pnpm-lock.yaml": "pnpm",
 };
 
-export const STATIC_SITE_ENTRY = "index.html";
+export const STATIC_SITE_ENTRIES = ["index.html", "index.htm"];
+export const STATIC_SITE_ENTRY = STATIC_SITE_ENTRIES[0] as string;
+
+const ECOSYSTEM_MARKERS: { marker: RegExp; label: string }[] = [
+	{
+		marker:
+			/^(?:pyproject\.toml|requirements(?:-[a-z]+)?\.txt|setup\.py|Pipfile)$/i,
+		label: "Python",
+	},
+	{ marker: /^(?:pom\.xml|build\.gradle(?:\.kts)?|gradlew)$/i, label: "Java" },
+	{ marker: /^Dockerfile(?:\..+)?$/i, label: "Dockerfile-based" },
+	{ marker: /^go\.mod$/i, label: "Go" },
+	{ marker: /^Cargo\.toml$/i, label: "Rust" },
+	{ marker: /^Gemfile$/i, label: "Ruby" },
+	{ marker: /^composer\.json$/i, label: "PHP" },
+	{ marker: /\.(?:csproj|sln)$/i, label: ".NET" },
+];
 
 export function detectSetup(input: DetectionInput): SetupPlan {
 	const rootPaths = input.paths
@@ -22,25 +39,66 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 	if (hasPackageJson) {
 		return detectNodeProject(input, rootPaths);
 	}
-	if (rootPaths.includes(STATIC_SITE_ENTRY)) {
+	const staticEntry = STATIC_SITE_ENTRIES.find((entry) =>
+		rootPaths.includes(entry),
+	);
+	if (staticEntry) {
 		return {
 			kind: "static",
 			packageManager: null,
 			commands: { install: null, build: null, run: null },
-			detectedFiles: [STATIC_SITE_ENTRY],
+			detectedFiles: [staticEntry],
 			notes: [
-				"no package.json: the repository is served as static files instead of built",
+				staticEntry === "index.html"
+					? "no package.json: the repository is served as static files instead of built"
+					: `no package.json: static entry detected as ${staticEntry} and served as static files`,
 			],
 			reason: null,
+			workspaces: null,
+			workspacePackages: workspacePackagesFrom(input.paths),
 		};
 	}
+
+	const markers = rootPaths.filter((path) =>
+		ECOSYSTEM_MARKERS.some((rule) => rule.marker.test(path)),
+	);
+	if (markers.length > 0) {
+		const labels = [
+			...new Set(
+				markers.map(
+					(path) =>
+						ECOSYSTEM_MARKERS.find((rule) => rule.marker.test(path))?.label ??
+						"unknown",
+				),
+			),
+		];
+		const reason = `${labels.join(" and ")} project detected (${markers.join(", ")}); automatic setup is not supported yet`;
+		return {
+			kind: "unsupported",
+			packageManager: null,
+			commands: { install: null, build: null, run: null },
+			detectedFiles: markers,
+			notes: [],
+			reason,
+			workspaces: null,
+			workspacePackages: workspacePackagesFrom(input.paths),
+		};
+	}
+
+	const nested = workspacePackagesFrom(input.paths);
+	const reason =
+		nested.length > 0
+			? `no package.json at the repository root; nested package manifests found at ${nested.slice(0, 5).join(", ")}; automatic setup is not supported for roots without a manifest`
+			: "no package.json and no index.html at the repository root";
 	return {
 		kind: "unsupported",
 		packageManager: null,
 		commands: { install: null, build: null, run: null },
 		detectedFiles: [],
 		notes: [],
-		reason: "no package.json and no index.html at the repository root",
+		reason,
+		workspaces: null,
+		workspacePackages: nested,
 	};
 }
 
@@ -49,11 +107,12 @@ function detectNodeProject(
 	rootPaths: string[],
 ): SetupPlan {
 	const notes: string[] = [];
+	const parsed = parsePackageJson(input.packageJson, notes);
 	const detectedLockfiles = Object.keys(LOCKFILES).filter((name) =>
 		rootPaths.includes(name),
 	);
-	const scripts = readScripts(input.packageJson, notes);
-	const packageManager = choosePackageManager(input, detectedLockfiles, notes);
+	const scripts = readScripts(parsed);
+	const packageManager = choosePackageManager(parsed, detectedLockfiles, notes);
 
 	if (detectedLockfiles.length > 1) {
 		notes.push(
@@ -74,6 +133,33 @@ function detectNodeProject(
 			? `${packageManager.name} run dev`
 			: null;
 
+	const workspaces = readWorkspaces(parsed, rootPaths);
+	const workspacePackages = workspacePackagesFrom(input.paths);
+	if (workspaces) {
+		notes.push(
+			workspaces.source === "package.json"
+				? `workspace root declared in package.json (${workspaces.patterns.join(", ")})`
+				: "workspace root declared by pnpm-workspace.yaml",
+		);
+	}
+	if (workspacePackages.length > 0) {
+		const shown = workspacePackages.slice(0, 5).join(", ");
+		const more =
+			workspacePackages.length > 5
+				? ` (+${workspacePackages.length - 5} more)`
+				: "";
+		notes.push(
+			workspaces
+				? `workspace sub-packages detected: ${shown}${more}; setup runs from the repository root`
+				: `nested package manifests detected: ${shown}${more}; setup runs from the repository root only`,
+		);
+		if (!build && workspacePackages.length > 0) {
+			notes.push(
+				"root package.json has no build script; sub-package commands are not guessed",
+			);
+		}
+	}
+
 	if (!build) notes.push("no build script in package.json");
 	if (!run) notes.push("no start or dev script in package.json");
 
@@ -84,22 +170,34 @@ function detectNodeProject(
 		detectedFiles: ["package.json", ...detectedLockfiles],
 		notes,
 		reason: null,
+		workspaces,
+		workspacePackages,
 	};
 }
 
 function choosePackageManager(
-	input: DetectionInput,
+	parsed: Record<string, unknown> | null,
 	detectedLockfiles: string[],
 	notes: string[],
 ): PackageManagerChoice {
-	for (const lockfile of detectedLockfiles) {
-		const name = LOCKFILES[lockfile];
-		if (name) return { name, basis: "lockfile", lockfile };
-	}
+	const lockfileChoice = detectedLockfiles
+		.map((lockfile): PackageManagerChoice | null => {
+			const name = LOCKFILES[lockfile];
+			return name ? { name, basis: "lockfile", lockfile } : null;
+		})
+		.find((choice): choice is PackageManagerChoice => choice !== null);
+	const declared = readPackageManagerField(parsed);
 
-	const declared = readPackageManagerField(input.packageJson);
+	if (declared && lockfileChoice) {
+		if (declared === lockfileChoice.name) return lockfileChoice;
+		notes.push(
+			`packageManager field declares ${declared} but lockfile ${lockfileChoice.lockfile} suggests ${lockfileChoice.name}; using ${declared} from the packageManager field`,
+		);
+		return { name: declared, basis: "packageManager-field", lockfile: null };
+	}
 	if (declared)
 		return { name: declared, basis: "packageManager-field", lockfile: null };
+	if (lockfileChoice) return lockfileChoice;
 
 	notes.push(
 		"no lockfile and no packageManager field: assuming npm; the package manager is ambiguous",
@@ -107,10 +205,44 @@ function choosePackageManager(
 	return { name: "npm", basis: "default", lockfile: null };
 }
 
+function readWorkspaces(
+	packageJson: Record<string, unknown> | null,
+	rootPaths: string[],
+): WorkspaceInfo | null {
+	if (packageJson) {
+		const raw = packageJson.workspaces;
+		const list = Array.isArray(raw)
+			? raw.filter((entry): entry is string => typeof entry === "string")
+			: typeof raw === "object" &&
+					raw !== null &&
+					Array.isArray((raw as { packages?: unknown }).packages)
+				? ((raw as { packages: unknown[] }).packages.filter(
+						(entry): entry is string => typeof entry === "string",
+					) as string[])
+				: null;
+		if (list) return { source: "package.json", patterns: list };
+	}
+	if (rootPaths.includes("pnpm-workspace.yaml")) {
+		return { source: "pnpm-workspace.yaml", patterns: [] };
+	}
+	return null;
+}
+
+function workspacePackagesFrom(paths: string[]): string[] {
+	const packages = new Set<string>();
+	for (const raw of paths) {
+		const path = normalizePath(raw);
+		if (path === "package.json" || !path.endsWith("/package.json")) continue;
+		const directory = path.slice(0, -"/package.json".length);
+		if (directory === "" || path.split("/").includes("node_modules")) continue;
+		packages.add(directory);
+	}
+	return [...packages].sort();
+}
+
 function readPackageManagerField(
-	packageJson: string | null,
+	parsed: Record<string, unknown> | null,
 ): PackageManager | null {
-	const parsed = parsePackageJson(packageJson);
 	if (!parsed) return null;
 	const field = parsed.packageManager;
 	if (typeof field !== "string") return null;
@@ -120,10 +252,8 @@ function readPackageManagerField(
 }
 
 function readScripts(
-	packageJson: string | null,
-	notes: string[],
+	parsed: Record<string, unknown> | null,
 ): Record<string, string> {
-	const parsed = parsePackageJson(packageJson, notes);
 	if (!parsed) return {};
 	const scripts = parsed.scripts;
 	if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts))

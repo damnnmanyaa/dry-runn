@@ -1,0 +1,4 @@
+{
+  "name": "app",
+  "scripts": { "dev": "vite" }
+}

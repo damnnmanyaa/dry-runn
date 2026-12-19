@@ -111,4 +111,113 @@ describe("detectSetup", () => {
 		expect(plan.packageManager?.name).toBeDefined();
 		expect(plan.notes.join(" ")).toMatch(/multiple lockfiles/);
 	});
+
+	it("lets the packageManager field win over a conflicting lockfile and records it", async () => {
+		const plan = detectSetup(await loadDetectionInput(fixture("conflict-pm")));
+		expect(plan.kind).toBe("node");
+		expect(plan.packageManager).toEqual({
+			name: "pnpm",
+			basis: "packageManager-field",
+			lockfile: null,
+		});
+		expect(plan.commands.install).toBe("pnpm install");
+		expect(plan.commands.build).toBe("pnpm run build");
+		expect(plan.notes.join(" ")).toMatch(/declares pnpm/);
+		expect(plan.notes.join(" ")).toMatch(/package-lock\.json suggests npm/);
+	});
+
+	it("detects package.json workspaces without inventing sub-package commands", async () => {
+		const plan = detectSetup(await loadDetectionInput(fixture("workspace")));
+		expect(plan.workspaces).toEqual({
+			source: "package.json",
+			patterns: ["packages/*"],
+		});
+		expect(plan.workspacePackages).toEqual(["packages/app", "packages/lib"]);
+		expect(plan.commands).toEqual({
+			install: "npm install",
+			build: "npm run build",
+			run: "npm start",
+		});
+		const notes = plan.notes.join(" ");
+		expect(notes).toMatch(/workspace root declared in package\.json/);
+		expect(notes).toMatch(
+			/workspace sub-packages detected: packages\/app, packages\/lib/,
+		);
+		expect(notes).not.toMatch(/vite/);
+	});
+
+	it("detects pnpm workspaces from pnpm-workspace.yaml", async () => {
+		const plan = detectSetup(
+			await loadDetectionInput(fixture("workspace-pnpm")),
+		);
+		expect(plan.workspaces).toEqual({
+			source: "pnpm-workspace.yaml",
+			patterns: [],
+		});
+		expect(plan.workspacePackages).toEqual(["apps/web"]);
+		expect(plan.notes.join(" ")).toMatch(/pnpm-workspace\.yaml/);
+		expect(plan.commands.build).toBe("npm run build");
+	});
+
+	it("reports nested manifests without a workspace declaration and does not guess sub-package commands", () => {
+		const plan = detectSetup({
+			paths: ["package.json", "apps/web/package.json"],
+			packageJson: JSON.stringify({ scripts: {} }),
+		});
+		expect(plan.workspaces).toBeNull();
+		expect(plan.workspacePackages).toEqual(["apps/web"]);
+		const notes = plan.notes.join(" ");
+		expect(notes).toMatch(/nested package manifests detected: apps\/web/);
+		expect(notes).toMatch(/sub-package commands are not guessed/);
+		expect(plan.commands.build).toBeNull();
+	});
+
+	it("treats index.htm as a static entry variant", async () => {
+		const plan = detectSetup(await loadDetectionInput(fixture("static-htm")));
+		expect(plan.kind).toBe("static");
+		expect(plan.detectedFiles).toEqual(["index.htm"]);
+		expect(plan.notes.join(" ")).toMatch(/index\.htm/);
+	});
+
+	it("reports detected unsupported ecosystems with a reason", async () => {
+		const python = detectSetup(await loadDetectionInput(fixture("python")));
+		expect(python.kind).toBe("unsupported");
+		expect(python.reason).toMatch(/Python project detected/);
+		expect(python.reason).toMatch(/not supported yet/);
+		expect(python.detectedFiles).toEqual([
+			"pyproject.toml",
+			"requirements.txt",
+		]);
+
+		const docker = detectSetup(await loadDetectionInput(fixture("dockerfile")));
+		expect(docker.kind).toBe("unsupported");
+		expect(docker.reason).toMatch(
+			/Dockerfile-based project detected \(Dockerfile\)/,
+		);
+
+		const java = detectSetup({
+			paths: ["pom.xml", "build.gradle"],
+			packageJson: null,
+		});
+		expect(java.kind).toBe("unsupported");
+		expect(java.reason).toMatch(
+			/Java project detected \(pom\.xml, build\.gradle\)/,
+		);
+
+		const rust = detectSetup({ paths: ["Cargo.toml"], packageJson: null });
+		expect(rust.reason).toMatch(/Rust project detected/);
+	});
+
+	it("reports nested manifests as an unsupported root without a manifest", () => {
+		const plan = detectSetup({
+			paths: ["apps/web/package.json", "packages/api/package.json"],
+			packageJson: null,
+		});
+		expect(plan.kind).toBe("unsupported");
+		expect(plan.workspacePackages).toEqual(["apps/web", "packages/api"]);
+		expect(plan.reason).toMatch(/no package\.json at the repository root/);
+		expect(plan.reason).toMatch(
+			/nested package manifests found at apps\/web, packages\/api/,
+		);
+	});
 });

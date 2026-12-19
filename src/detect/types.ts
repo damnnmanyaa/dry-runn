@@ -23,6 +23,11 @@ export interface DetectionInput {
 	packageJson: string | null;
 }
 
+export interface WorkspaceInfo {
+	source: "package.json" | "pnpm-workspace.yaml";
+	patterns: string[];
+}
+
 export interface SetupPlan {
 	kind: ProjectKind;
 	packageManager: PackageManagerChoice | null;
@@ -30,4 +35,6 @@ export interface SetupPlan {
 	detectedFiles: string[];
 	notes: string[];
 	reason: string | null;
+	workspaces: WorkspaceInfo | null;
+	workspacePackages: string[];
 }

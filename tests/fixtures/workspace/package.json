@@ -1,0 +1,5 @@
+{
+  "name": "workspace-fixture",
+  "workspaces": ["packages/*"],
+  "scripts": { "build": "tsc", "start": "node index.js" }
+}

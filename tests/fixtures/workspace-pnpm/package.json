@@ -1,0 +1,4 @@
+{
+  "name": "pnpm-workspace-fixture",
+  "scripts": { "build": "tsc" }
+}
