@@ -130,7 +130,7 @@ describe("API", () => {
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
 
-		expect(done.outcome).toBe("SUCCESS");
+		expect(done.outcome).toBe("PARTIAL");
 		const report = await result(base, started.id);
 		expect(report.repository).toEqual({
 			url: "https://github.com/owner/repo",
@@ -147,23 +147,30 @@ describe("API", () => {
 			{
 				phase: "CLONING",
 				command: "git clone --depth 1 <repo>",
-				status: "succeeded",
+				outcome: "SUCCESS",
 				exitCode: 0,
 			},
 			{
 				phase: "INSTALLING",
 				command: "npm ci",
-				status: "succeeded",
+				outcome: "SUCCESS",
 				exitCode: 0,
 			},
 			{
 				phase: "BUILDING",
 				command: "npm run build",
-				status: "succeeded",
+				outcome: "SUCCESS",
 				exitCode: 0,
+			},
+			{
+				phase: "RUNNING",
+				command: "npm start",
+				outcome: "FAILED",
+				exitCode: null,
 			},
 		]);
 		expect(report.summary).toContain("Setup completed");
+		expect(report.summary).toContain("preview did not start");
 		expect(report.logs.length).toBeGreaterThan(0);
 		expect(provider.liveCount()).toBe(0);
 		expect(
@@ -205,11 +212,18 @@ describe("API", () => {
 			lifetimeMs: 60_000,
 		});
 		const started = await submit(base);
-		await waitForDone(base, started.id);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
 		const report = await result(base, started.id);
 		expect(report.preview).toMatchObject({ url: "http://127.0.0.1:3000" });
 		expect(report.preview?.expiresAt).toEqual(expect.any(String));
 		expect(report.summary).toContain("Preview available");
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "RUNNING",
+			command: "npm start",
+			outcome: "SUCCESS",
+			exitCode: null,
+		});
 	});
 
 	it("expires the preview and destroys its sandbox", async () => {
@@ -256,7 +270,7 @@ describe("API", () => {
 		expect(report.detectedCommands).toContain("npm ci");
 		expect(report.executedCommands.at(-1)).toMatchObject({
 			phase: "INSTALLING",
-			status: "failed",
+			outcome: "FAILED",
 			exitCode: 1,
 		});
 		expect(provider.liveCount()).toBe(0);
@@ -302,17 +316,101 @@ describe("API", () => {
 		expect(report.logs.some((line) => line.startsWith("detection:"))).toBe(
 			true,
 		);
+		expect(
+			report.executedCommands.map((step) => [step.phase, step.outcome]),
+		).toEqual([
+			["CLONING", "SUCCESS"],
+			["INSTALLING", "NOT_SUPPORTED"],
+			["BUILDING", "NOT_SUPPORTED"],
+			["RUNNING", "NOT_SUPPORTED"],
+		]);
 	});
 
-	it("returns SUCCESS for a static site with no build", async () => {
+	it("records skipped install and build for a static site", async () => {
 		const { base } = await startTestApp({
 			files: { "index.html": "<h1>hi</h1>\n" },
 		});
 		const started = await submit(base);
-		expect((await waitForDone(base, started.id)).outcome).toBe("SUCCESS");
+		expect((await waitForDone(base, started.id)).outcome).toBe("PARTIAL");
 		const report = await result(base, started.id);
 		expect(report.summary).toContain("Static site");
 		expect(report.repository.projectType).toBe("static");
+		expect(
+			report.executedCommands.map((step) => [step.phase, step.outcome]),
+		).toEqual([
+			["CLONING", "SUCCESS"],
+			["INSTALLING", "SKIPPED"],
+			["BUILDING", "SKIPPED"],
+			["RUNNING", "FAILED"],
+		]);
+		expect(report.executedCommands[1]).toMatchObject({
+			command: "(static site: no install step)",
+			exitCode: null,
+		});
+		expect(report.executedCommands[2]).toMatchObject({
+			command: "(static site: no build step)",
+			exitCode: null,
+		});
+	});
+
+	it("reports SUCCESS with NOT_SUPPORTED run when no start script exists", async () => {
+		const { base } = await startTestApp({
+			files: {
+				"package.json": JSON.stringify({ scripts: { build: "tsc" } }),
+				"package-lock.json": "{}",
+			},
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain("No start or dev script");
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "RUNNING",
+			command: "(no start or dev script detected)",
+			outcome: "NOT_SUPPORTED",
+			exitCode: null,
+		});
+	});
+
+	it("records a missing build script as SKIPPED distinct from NOT_SUPPORTED", async () => {
+		const { base } = await startTestApp({
+			files: {
+				"package.json": JSON.stringify({
+					scripts: { start: "node server.js" },
+				}),
+				"package-lock.json": "{}",
+			},
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.executedCommands).toEqual([
+			{
+				phase: "CLONING",
+				command: "git clone --depth 1 <repo>",
+				outcome: "SUCCESS",
+				exitCode: 0,
+			},
+			{
+				phase: "INSTALLING",
+				command: "npm ci",
+				outcome: "SUCCESS",
+				exitCode: 0,
+			},
+			{
+				phase: "BUILDING",
+				command: "(no build script detected)",
+				outcome: "SKIPPED",
+				exitCode: null,
+			},
+			{
+				phase: "RUNNING",
+				command: "npm start",
+				outcome: "FAILED",
+				exitCode: null,
+			},
+		]);
 	});
 
 	it("reports system status with sandbox availability", async () => {
@@ -357,7 +455,7 @@ describe("API", () => {
 		const statuses = events.filter((event) => event.event === "status");
 		expect(statuses.length).toBeGreaterThan(0);
 		expect(statuses.at(-1)?.data.lifecycle).toBe("DONE");
-		expect(statuses.at(-1)?.data.outcome).toBe("SUCCESS");
+		expect(statuses.at(-1)?.data.outcome).toBe("PARTIAL");
 		expect(events.some((event) => event.event === "log")).toBe(true);
 	});
 

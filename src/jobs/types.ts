@@ -1,4 +1,4 @@
-import type { JobLifecycle, JobOutcome } from "./lifecycle.js";
+import type { CommandOutcome, JobLifecycle, JobOutcome } from "./lifecycle.js";
 
 export type JobId = string;
 
@@ -20,12 +20,10 @@ export interface RepositoryDescription {
 	sourceBasis: DescriptionSource;
 }
 
-export type StepStatus = "succeeded" | "failed" | "skipped";
-
 export interface CommandStep {
 	phase: Exclude<JobLifecycle, "QUEUED" | "DONE" | "EXPIRED">;
 	command: string;
-	status: StepStatus;
+	outcome: CommandOutcome;
 	exitCode: number | null;
 }
 

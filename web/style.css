@@ -197,6 +197,25 @@ button:disabled {
 	content: var(--status-warning-symbol) " ";
 }
 
+.badge[data-state="error"] {
+	color: var(--color-error);
+	border-color: var(--color-error);
+	background: var(--color-error-bg);
+}
+
+.badge[data-state="error"]::before {
+	content: var(--status-error-symbol) " ";
+}
+
+.badge[data-state="neutral"] {
+	color: var(--color-text-muted);
+	border-color: var(--color-border-strong);
+}
+
+.badge[data-state="neutral"]::before {
+	content: "– ";
+}
+
 .badge[data-state="checking"] {
 	color: var(--color-text-muted);
 }

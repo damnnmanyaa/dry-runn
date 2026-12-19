@@ -84,6 +84,8 @@ Setup RAM keeps its two halves apart: `setupRam.measuredPeak` and `setupRam.loca
 
 Runtime vocabulary for execution and header statuses: `success`, `failed`, `skipped`, `timed_out`, `not_supported`. Overall status: `success`, `partial`, `failed`.
 
+Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, `SKIPPED`, `TIMED_OUT`, `NOT_SUPPORTED`); the v1 schema keeps its lower-case runtime statuses. Mapping is 1:1 on lowercase: `SUCCESS` → `success`, `FAILED` → `failed`, `SKIPPED` → `skipped`, `TIMED_OUT` → `timed_out`, `NOT_SUPPORTED` → `not_supported`. The v1 writer lowercases the value; the v1 reader maps `not_supported`/`skipped` to the same command outcome names for display.
+
 ## Bounds
 
 `REPORT_LIMITS` fixes the caps that keep a report usable:
@@ -118,7 +120,8 @@ Runtime vocabulary for execution and header statuses: `success`, `failed`, `skip
 | `description` (currently `null`) | `overview.purpose` |
 | `detectedCommands` | `setup.steps` (commands not run) and `execution.steps` |
 | `executedCommands[].phase/command/exitCode` | `execution.steps` |
-| `executedCommands[].status` (`succeeded`/`failed`/`skipped`) | `execution.steps[].status` (`success`/`failed`/`skipped`) |
+| `executedCommands[].outcome` (`SUCCESS`/`FAILED`/`SKIPPED`/`TIMED_OUT`/`NOT_SUPPORTED`, added by F4.2) | `execution.steps[].status` (lower-case `success`/`failed`/`skipped`/`timed_out`/`not_supported`) |
+| Non-executed entries (`exitCode: null`, descriptive `command` such as `(no build script detected)`) | `execution.steps` with `skipped` / `not_supported` status |
 | `setupRam` | `requirements.setupRam.localEstimate`; measured peak goes to `measuredPeak` |
 | `runtimeRam` | `requirements.runtimeRam` |
 | `preview` | `preview` |
@@ -126,7 +129,7 @@ Runtime vocabulary for execution and header statuses: `success`, `failed`, `skip
 | `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
 | `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause.
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`.
 
 ## Out of scope in F1.2
 

@@ -1,6 +1,6 @@
 import { detectSetup } from "../detect/detect.js";
 import type { DetectionInput, SetupPlan } from "../detect/types.js";
-import type { JobOutcome } from "../jobs/lifecycle.js";
+import type { CommandOutcome, JobOutcome } from "../jobs/lifecycle.js";
 import {
 	openPreview,
 	PREVIEW_LIFETIME_MINUTES,
@@ -194,7 +194,30 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			projectType: plan.kind === "unsupported" ? null : plan.kind,
 		};
 
+		const runStep = async (
+			handle: SandboxHandle,
+			phase: "INSTALLING" | "BUILDING",
+			command: string,
+		): Promise<ExecResult> => {
+			const [result] = await Promise.all([
+				execStep(provider, handle, phase, command, command, steps, store, id),
+				samplePeak(),
+			]);
+			await samplePeak();
+			return result;
+		};
+
 		if (plan.kind === "unsupported") {
+			for (const phase of ["INSTALLING", "BUILDING", "RUNNING"] as const) {
+				recordNonExecuted(
+					steps,
+					store,
+					id,
+					phase,
+					"(not supported for this project)",
+					"NOT_SUPPORTED",
+				);
+			}
 			await finish("PARTIAL", {
 				summary: `Setup was not attempted: ${plan.reason}.`,
 				repository,
@@ -203,50 +226,95 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			return;
 		}
 
-		for (const step of commandSteps(plan)) {
-			store.update(id, { lifecycle: step.phase });
-			const [result] = await Promise.all([
-				execStep(
-					provider,
-					sandbox,
-					step.phase,
-					step.command,
-					step.command,
-					steps,
-					store,
-					id,
-				),
-				samplePeak(),
-			]);
-			await samplePeak();
+		store.update(id, { lifecycle: "INSTALLING" });
+		if (plan.commands.install) {
+			const result = await runStep(
+				sandbox,
+				"INSTALLING",
+				plan.commands.install,
+			);
 			if (result.exitCode !== 0) {
 				await finish(outcomeFor(result.exitCode), {
-					summary: `Setup failed during ${step.phase.toLowerCase()}: \`${step.command}\` exited ${result.exitCode}.`,
+					summary: `Setup failed during installing: \`${plan.commands.install}\` exited ${result.exitCode}.`,
 					repository,
 					detectedCommands: detectedCommands(plan),
 				});
 				return;
 			}
+		} else {
+			recordNonExecuted(
+				steps,
+				store,
+				id,
+				"INSTALLING",
+				plan.kind === "static"
+					? "(static site: no install step)"
+					: "(no install step detected)",
+				"SKIPPED",
+			);
+		}
+
+		store.update(id, { lifecycle: "BUILDING" });
+		if (plan.commands.build) {
+			const result = await runStep(sandbox, "BUILDING", plan.commands.build);
+			if (result.exitCode !== 0) {
+				await finish(outcomeFor(result.exitCode), {
+					summary: `Setup failed during building: \`${plan.commands.build}\` exited ${result.exitCode}.`,
+					repository,
+					detectedCommands: detectedCommands(plan),
+				});
+				return;
+			}
+		} else {
+			recordNonExecuted(
+				steps,
+				store,
+				id,
+				"BUILDING",
+				plan.kind === "static"
+					? "(static site: no build step)"
+					: "(no build script detected)",
+				"SKIPPED",
+			);
 		}
 
 		store.update(id, { lifecycle: "RUNNING" });
 		const previewCommand =
 			plan.kind === "static" ? STATIC_SERVE_COMMAND : plan.commands.run;
-		const preview = previewCommand
-			? await openPreview(provider, sandbox, previewCommand, services.preview)
-			: null;
+		if (!previewCommand) {
+			recordNonExecuted(
+				steps,
+				store,
+				id,
+				"RUNNING",
+				"(no start or dev script detected)",
+				"NOT_SUPPORTED",
+			);
+			await finish("SUCCESS", {
+				summary: `${successSummary(plan)} No start or dev script was detected; no runtime step was attempted.`,
+				repository,
+				detectedCommands: detectedCommands(plan),
+			});
+			return;
+		}
 
-		const summary = preview
-			? `${successSummary(plan)} Preview available at ${preview.url}.`
-			: previewCommand
-				? `${successSummary(plan)} The preview did not start in time.`
-				: successSummary(plan);
-
+		const preview = await openPreview(
+			provider,
+			sandbox,
+			previewCommand,
+			services.preview,
+		);
 		if (preview) {
+			steps.push({
+				phase: "RUNNING",
+				command: previewCommand,
+				outcome: "SUCCESS",
+				exitCode: null,
+			});
 			const handle = sandbox;
 			sandbox = undefined;
 			await finish("SUCCESS", {
-				summary,
+				summary: `${successSummary(plan)} Preview available at ${preview.url}.`,
 				repository,
 				detectedCommands: detectedCommands(plan),
 				preview,
@@ -259,8 +327,15 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				services.preview?.lifetimeMs ?? PREVIEW_LIFETIME_MINUTES * 60_000,
 			);
 		} else {
-			await finish("SUCCESS", {
-				summary,
+			steps.push({
+				phase: "RUNNING",
+				command: previewCommand,
+				outcome: "FAILED",
+				exitCode: null,
+			});
+			store.appendLog(id, "preview did not start in time");
+			await finish("PARTIAL", {
+				summary: `${successSummary(plan)} The preview did not start in time.`,
 				repository,
 				detectedCommands: detectedCommands(plan),
 			});
@@ -294,7 +369,7 @@ async function execStep(
 	steps.push({
 		phase,
 		command: label,
-		status: exitStatus(result.exitCode),
+		outcome: commandOutcome(result.exitCode),
 		exitCode: result.exitCode,
 	});
 	logTail(store, id, `${result.stdout}${result.stderr}`);
@@ -340,11 +415,7 @@ function successSummary(plan: SetupPlan): string {
 		return "Static site detected; there was nothing to install or build.";
 	}
 	const ran = commandSteps(plan).map((step) => step.command);
-	const summary = `Setup completed: ${ran.join(", ")}.`;
-	if (plan.commands.run) {
-		return `${summary} The run command \`${plan.commands.run}\` was detected but not started; serving and preview come later.`;
-	}
-	return summary;
+	return `Setup completed: ${ran.join(", ")}.`;
 }
 
 function outcomeFor(exitCode: number): JobOutcome {
@@ -353,8 +424,22 @@ function outcomeFor(exitCode: number): JobOutcome {
 	return "FAILED";
 }
 
-function exitStatus(exitCode: number): CommandStep["status"] {
-	return exitCode === 0 ? "succeeded" : "failed";
+function commandOutcome(exitCode: number): CommandOutcome {
+	if (exitCode === 0) return "SUCCESS";
+	if (exitCode === TIMEOUT_EXIT_CODE) return "TIMED_OUT";
+	return "FAILED";
+}
+
+function recordNonExecuted(
+	steps: CommandStep[],
+	store: InMemoryJobStore,
+	id: JobId,
+	phase: CommandStep["phase"],
+	label: string,
+	outcome: CommandOutcome,
+): void {
+	steps.push({ phase, command: label, outcome, exitCode: null });
+	store.appendLog(id, `outcome: ${phase} ${outcome} — ${label}`);
 }
 
 function logTail(store: InMemoryJobStore, id: JobId, output: string): void {
