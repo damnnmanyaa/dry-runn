@@ -90,7 +90,7 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 
 `REPORT_LIMITS` fixes the caps that keep a report usable:
 
-- logs: 200 lines, 2,000 characters per line;
+- logs: 200 lines, 2,000 characters per line; upstream of this, the provider retains at most 256 KiB per command and the runner passes only the last 40 lines per command, clipped to 500 characters (F4.3);
 - AI explanations: 20 entries, 4,000 characters each;
 - evidence: 10 references per field;
 - any other list: 200 items (schema-level guidance; enforced by producers).
@@ -129,7 +129,7 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 | `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
 | `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`.
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue.
 
 ## Out of scope in F1.2
 

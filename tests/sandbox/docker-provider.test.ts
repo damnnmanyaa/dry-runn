@@ -8,6 +8,7 @@ import {
 	type ExecSession,
 } from "../../src/sandbox/docker.js";
 import { encodeDockerStreamFrame } from "../../src/sandbox/docker-stream.js";
+import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
 
 interface Recorded {
 	created: unknown[];
@@ -21,6 +22,7 @@ function fakeClient(
 		stderr?: string;
 		exitCode?: number;
 		hostPort?: string;
+		hang?: boolean;
 	} = {},
 ) {
 	const recorded: Recorded = { created: [], executed: [], removed: [] };
@@ -39,7 +41,10 @@ function fakeClient(
 				exec: async (execOptions) => {
 					recorded.executed.push(execOptions.Cmd.join(" "));
 					return {
-						start: async () => Readable.from([frames]),
+						start: async () =>
+							options.hang
+								? new Readable({ read() {} })
+								: Readable.from([frames]),
 						inspect: async () => ({ ExitCode: options.exitCode ?? 0 }),
 					} satisfies ExecSession;
 				},
@@ -121,6 +126,38 @@ describe("DockerSandboxProvider", () => {
 		expect(result.stdout).toBe("ok\n");
 		expect(result.stderr).toBe("warn\n");
 		expect(result.durationMs).toBeGreaterThanOrEqual(0);
+	});
+
+	it("applies a per-call timeout override and reports it", async () => {
+		const { client } = fakeClient({ hang: true });
+		const provider = new DockerSandboxProvider({ client, timeoutMs: 60_000 });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		const result = await provider.exec(sandbox, "sleep 5", {
+			timeoutMs: 25,
+		});
+		expect(result.exitCode).toBe(124);
+		expect(result.stderr).toContain("timed out after 25 ms");
+	});
+
+	it("bounds captured output and notes the truncation", async () => {
+		const { client } = fakeClient({
+			stdout: "x".repeat(MAX_COMMAND_OUTPUT_BYTES + 50_000),
+		});
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		const result = await provider.exec(sandbox, "npm ci");
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout.length).toBeLessThanOrEqual(MAX_COMMAND_OUTPUT_BYTES);
+		expect(result.stdout.length).toBeGreaterThan(
+			MAX_COMMAND_OUTPUT_BYTES - 100,
+		);
+		expect(result.stderr).toContain(
+			`output truncated at ${MAX_COMMAND_OUTPUT_BYTES} bytes`,
+		);
 	});
 
 	it("reports the container peak memory", async () => {

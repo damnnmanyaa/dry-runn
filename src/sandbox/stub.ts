@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
 	CreateSandboxInput,
+	ExecOptions,
 	ExecResult,
 	ExposedPort,
 	SandboxHandle,
@@ -19,7 +20,11 @@ export class StubSandboxProvider implements SandboxProvider {
 		return handle;
 	}
 
-	async exec(sandbox: SandboxHandle): Promise<ExecResult> {
+	async exec(
+		sandbox: SandboxHandle,
+		_command?: string,
+		_options?: ExecOptions,
+	): Promise<ExecResult> {
 		this.assertLive(sandbox);
 		const started = performance.now();
 		await new Promise((resolve) => setTimeout(resolve, EXEC_DELAY_MS));

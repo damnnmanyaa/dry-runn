@@ -6,6 +6,12 @@ export interface CreateSandboxInput {
 	repoUrl: string;
 }
 
+export interface ExecOptions {
+	timeoutMs?: number;
+}
+
+export const MAX_COMMAND_OUTPUT_BYTES = 256 * 1024;
+
 export interface ExecResult {
 	exitCode: number;
 	stdout: string;
@@ -25,7 +31,11 @@ export interface ExposedPort {
 
 export interface SandboxProvider {
 	create(input: CreateSandboxInput): Promise<SandboxHandle>;
-	exec(sandbox: SandboxHandle, command: string): Promise<ExecResult>;
+	exec(
+		sandbox: SandboxHandle,
+		command: string,
+		options?: ExecOptions,
+	): Promise<ExecResult>;
 	stats(sandbox: SandboxHandle): Promise<SandboxStats>;
 	exposePort(sandbox: SandboxHandle, port: number): Promise<ExposedPort>;
 	destroy(sandbox: SandboxHandle): Promise<void>;

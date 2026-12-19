@@ -1,5 +1,6 @@
 import type {
 	CreateSandboxInput,
+	ExecOptions,
 	ExecResult,
 	ExposedPort,
 	SandboxHandle,
@@ -11,6 +12,7 @@ export interface FakeRepoOptions {
 	exitCodes?: Record<string, number>;
 	peakMemoryBytes?: number | null;
 	available?: boolean;
+	outputs?: Record<string, string>;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -22,6 +24,10 @@ const ok = (stdout = ""): ExecResult => ({
 
 export class FakeSandboxProvider implements SandboxProvider {
 	readonly execCalls: string[] = [];
+	readonly execOptions: {
+		command: string;
+		timeoutMs: number | undefined;
+	}[] = [];
 	readonly destroyed: string[] = [];
 	private readonly live = new Set<string>();
 	private counter = 0;
@@ -36,8 +42,13 @@ export class FakeSandboxProvider implements SandboxProvider {
 		return { id };
 	}
 
-	async exec(_sandbox: SandboxHandle, command: string): Promise<ExecResult> {
+	async exec(
+		_sandbox: SandboxHandle,
+		command: string,
+		options?: ExecOptions,
+	): Promise<ExecResult> {
 		this.execCalls.push(command);
+		this.execOptions.push({ command, timeoutMs: options?.timeoutMs });
 		const files = this.options.files ?? {};
 		for (const [prefix, exitCode] of Object.entries(
 			this.options.exitCodes ?? {},
@@ -50,6 +61,9 @@ export class FakeSandboxProvider implements SandboxProvider {
 					durationMs: 2,
 				};
 			}
+		}
+		for (const [prefix, output] of Object.entries(this.options.outputs ?? {})) {
+			if (command.startsWith(prefix)) return ok(output);
 		}
 		if (command.startsWith("git clone")) return ok();
 		if (command.startsWith("git rev-parse HEAD"))
