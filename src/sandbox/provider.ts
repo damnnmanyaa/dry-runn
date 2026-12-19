@@ -21,7 +21,12 @@ export interface ExecResult {
 
 export interface SandboxStats {
 	peakMemoryBytes: number | null;
+	method?: MemoryMeasurementMethod | null;
+	currentMemoryBytes?: number | null;
+	memoryLimitBytes?: number | null;
 }
+
+export type MemoryMeasurementMethod = "cgroup_v2_memory_peak" | "sampling_1s";
 
 export interface ExposedPort {
 	port: number;

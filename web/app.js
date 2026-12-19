@@ -316,7 +316,7 @@ function renderExecution(report) {
 	}
 	fillList("#exec-errors", report?.errors ?? []);
 	document.querySelector("#exec-ram").textContent = report?.setupRam
-		? formatRam(report.setupRam)
+		? formatMeasuredPeak(report.setupRam)
 		: "(not measured yet)";
 }
 
@@ -390,9 +390,11 @@ function viewFromJobReport(report, job) {
 					type: "definitionList",
 					items: [
 						[
-							"Setup RAM",
-							ramText(report.setupRam, "no setup run was measured"),
+							"Measured sandbox setup peak",
+							formatMeasuredPeak(report.setupRam),
 						],
+						["Estimated local setup RAM", formatLocalEstimate(report.setupRam)],
+						["Per-phase sandbox peaks", formatPhasePeaks(report.setupRam)],
 						[
 							"Runtime RAM",
 							ramText(
@@ -491,10 +493,22 @@ function reportedText(field, fallback = UNAVAILABLE) {
 
 function viewFromV1(report, job) {
 	const repo = report.header.repository;
-	const resource = (value) =>
-		value && value.kind !== "unavailable" && value.value !== null
-			? `${value.value} ${value.unit} (${value.kind}) — ${value.method}. ${value.caveat}`
-			: `${UNAVAILABLE}: ${value?.caveat || "not measured"}`;
+	const resource = (value) => {
+		if (!value || value.kind === "unavailable" || value.value === null)
+			return `${UNAVAILABLE}: ${value?.caveat || "not measured"}`;
+		const warning =
+			value.limitHit || value.reliable === false
+				? ", not reliable — memory limit hit"
+				: "";
+		return `${value.value} ${value.unit} (${value.kind}${warning}) — ${value.method}. ${value.caveat}`;
+	};
+	const phaseResource = (value) => {
+		const warning =
+			value.limitHit || value.reliable === false
+				? " — limit reached, not reliable"
+				: "";
+		return `${value.value} ${value.unit} (${value.kind})${warning}`;
+	};
 	const stackNames = Object.values(report.stack.categories)
 		.flat()
 		.map((tech) => tech.name);
@@ -554,12 +568,23 @@ function viewFromV1(report, job) {
 					type: "definitionList",
 					items: [
 						[
-							"Setup RAM (measured peak)",
+							"Measured sandbox setup peak (measured)",
 							resource(report.requirements.setupRam.measuredPeak),
 						],
 						[
-							"Setup RAM (local estimate)",
+							"Estimated local setup RAM (estimate)",
 							resource(report.requirements.setupRam.localEstimate),
+						],
+						[
+							"Per-phase sandbox peaks",
+							report.requirements.setupRam.phases?.length
+								? report.requirements.setupRam.phases
+										.map(
+											(phase) =>
+												`${phase.phase.toUpperCase()}: ${phaseResource(phase)}`,
+										)
+										.join("; ")
+								: `${UNAVAILABLE}: no install or build phase was measured`,
 						],
 						["Runtime RAM", resource(report.requirements.runtimeRam)],
 					],
@@ -1057,9 +1082,42 @@ function renderPreview(preview) {
 	show(previewSection);
 }
 
-function formatRam(ram) {
-	if (!ram) return "(not available)";
-	return `${ram.value} ${ram.unit} · method: ${ram.method} · caveat: ${ram.caveat}`;
+function formatMeasuredPeak(ram) {
+	if (!ram) return `${UNAVAILABLE}: not measured`;
+	const peak = ram.measuredPeak;
+	if (!peak || peak.kind === "unavailable" || peak.value === null) {
+		return `${UNAVAILABLE}: ${peak?.caveat || "not measured"}`;
+	}
+	const warning =
+		peak.limitHit || peak.reliable === false
+			? " — memory limit hit, not reliable"
+			: "";
+	return `${peak.value} ${peak.unit} measured (${peak.method})${warning}. ${peak.caveat}`;
+}
+
+function formatLocalEstimate(ram) {
+	if (!ram) return `${UNAVAILABLE}: not estimated`;
+	const estimate = ram.localEstimate;
+	if (!estimate || estimate.kind === "unavailable" || estimate.value === null) {
+		return `${UNAVAILABLE}: ${estimate?.caveat || "not estimated"}`;
+	}
+	return `${estimate.value} ${estimate.unit} estimated — ${estimate.method}. ${estimate.caveat}`;
+}
+
+function formatPhasePeaks(ram) {
+	const phases = ram?.phases ?? [];
+	if (!phases.length) {
+		return `${UNAVAILABLE}: no install or build phase was measured`;
+	}
+	return phases
+		.map((phase) => {
+			const warning =
+				phase.limitHit || phase.reliable === false
+					? " — limit reached, not reliable"
+					: "";
+			return `${phase.phase}: ${phase.value} ${phase.unit} measured (${phase.method})${warning}`;
+		})
+		.join("; ");
 }
 
 const OUTCOME_STATES = {

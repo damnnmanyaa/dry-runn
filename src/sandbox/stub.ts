@@ -38,7 +38,12 @@ export class StubSandboxProvider implements SandboxProvider {
 
 	async stats(sandbox: SandboxHandle): Promise<SandboxStats> {
 		this.assertLive(sandbox);
-		return { peakMemoryBytes: null };
+		return {
+			peakMemoryBytes: null,
+			method: null,
+			currentMemoryBytes: null,
+			memoryLimitBytes: null,
+		};
 	}
 
 	async exposePort(sandbox: SandboxHandle): Promise<ExposedPort> {

@@ -22,6 +22,8 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			expect(result.stderr).toContain("err");
 			const stats = await provider.stats(sandbox);
 			expect(stats.peakMemoryBytes).toBeGreaterThan(0);
+			expect(stats.method).toBe("cgroup_v2_memory_peak");
+			expect(stats.memoryLimitBytes).toBeGreaterThan(0);
 		} finally {
 			await provider.destroy(sandbox);
 		}
@@ -89,6 +91,22 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 				expect(current.report?.executedCommands[2]?.command).toBe(
 					"(no build script detected)",
 				);
+				const setupRam = current.report?.setupRam;
+				expect(setupRam?.measuredPeak).toMatchObject({
+					kind: "measured",
+					method: "cgroup_v2_memory_peak",
+					limitHit: false,
+					reliable: true,
+				});
+				expect(setupRam?.measuredPeak.value).toBeGreaterThan(0);
+				expect(setupRam?.localEstimate).toMatchObject({
+					kind: "estimated",
+				});
+				expect(setupRam?.localEstimate.value).toBeGreaterThan(
+					setupRam?.measuredPeak.value ?? 0,
+				);
+				expect(setupRam?.phases[0]?.phase).toBe("INSTALLING");
+				expect(setupRam?.phases[0]?.kind).toBe("measured");
 				return;
 			}
 			await new Promise((resolve) => setTimeout(resolve, 200));

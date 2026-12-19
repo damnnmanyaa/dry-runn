@@ -39,12 +39,34 @@ export interface RamEstimate {
 	caveat: string;
 }
 
+export type RamMeasurementKind = "measured" | "estimated" | "unavailable";
+
+export interface RamValue {
+	value: number | null;
+	unit: string;
+	kind: RamMeasurementKind;
+	method: string;
+	caveat: string;
+	limitHit?: boolean;
+	reliable?: boolean;
+}
+
+export interface RamPhaseValue extends RamValue {
+	phase: "INSTALLING" | "BUILDING";
+}
+
+export interface SetupRamReport {
+	measuredPeak: RamValue;
+	localEstimate: RamValue;
+	phases: RamPhaseValue[];
+}
+
 export interface JobReport {
 	repository: RepositoryInfo;
 	description: RepositoryDescription | null;
 	detectedCommands: string[];
 	executedCommands: CommandStep[];
-	setupRam: RamEstimate | null;
+	setupRam: SetupRamReport | null;
 	runtimeRam: RamEstimate | null;
 	preview: PreviewInfo | null;
 	summary: string;

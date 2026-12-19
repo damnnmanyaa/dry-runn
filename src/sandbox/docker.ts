@@ -154,12 +154,23 @@ export class DockerSandboxProvider implements SandboxProvider {
 
 	async stats(sandbox: SandboxHandle): Promise<SandboxStats> {
 		const container = this.require(sandbox);
+		const cgroupPeak = await readCgroupMemoryPeak(container).catch(() => null);
 		const stats = (await container.stats({ stream: false })) as {
 			memory_stats?: { max_usage?: number; usage?: number };
 		};
+		const usage = stats.memory_stats?.usage;
+		const fallbackPeak = stats.memory_stats?.max_usage ?? usage ?? null;
 		const peak =
-			stats.memory_stats?.max_usage ?? stats.memory_stats?.usage ?? null;
-		return { peakMemoryBytes: typeof peak === "number" ? peak : null };
+			cgroupPeak ?? (typeof fallbackPeak === "number" ? fallbackPeak : null);
+		let method: SandboxStats["method"] = null;
+		if (cgroupPeak !== null) method = "cgroup_v2_memory_peak";
+		else if (peak !== null) method = "sampling_1s";
+		return {
+			peakMemoryBytes: peak,
+			method,
+			currentMemoryBytes: typeof usage === "number" ? usage : null,
+			memoryLimitBytes: this.memoryBytes,
+		};
 	}
 
 	async exposePort(sandbox: SandboxHandle, port: number): Promise<ExposedPort> {
@@ -233,6 +244,24 @@ function resolveSocketPath(): string | undefined {
 		join(homedir(), ".docker/run/docker.sock"),
 	];
 	return candidates.find((candidate) => existsSync(candidate));
+}
+
+async function readCgroupMemoryPeak(
+	container: ContainerLike,
+): Promise<number | null> {
+	const session = await container.exec({
+		Cmd: ["sh", "-lc", "cat /sys/fs/cgroup/memory.peak"],
+		WorkingDir: WORKDIR,
+		AttachStdout: true,
+		AttachStderr: true,
+		Tty: false,
+	});
+	const stream = await session.start({ hijack: true, stdin: false });
+	const { buffer } = await collectWithTimeout(stream, 2_000, 1_024);
+	const text = demuxDockerStream(buffer).stdout.trim();
+	if (!/^\d+$/.test(text)) return null;
+	const value = Number(text);
+	return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 function collectWithTimeout(

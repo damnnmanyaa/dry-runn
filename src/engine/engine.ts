@@ -8,11 +8,17 @@ import {
 	STATIC_SERVE_COMMAND,
 	schedulePreviewExpiry,
 } from "../jobs/preview.js";
-import { estimateSetupRam, peakFrom, SETUP_RAM } from "../jobs/ram.js";
+import {
+	analyzeSetupRam,
+	type PhaseMemoryReading,
+	peakFrom,
+	SETUP_RAM,
+} from "../jobs/ram.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
 import type { CommandStep, Job, JobId, JobReport } from "../jobs/types.js";
 import type {
 	ExecResult,
+	MemoryMeasurementMethod,
 	SandboxHandle,
 	SandboxProvider,
 } from "../sandbox/provider.js";
@@ -108,13 +114,77 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 	const steps: CommandStep[] = [];
 	let sandbox: SandboxHandle | undefined;
 	let peakMemoryBytes: number | null = null;
+	let peakMethod: MemoryMeasurementMethod | null = null;
+	let memoryLimitBytes: number | null = services.memoryLimitBytes ?? null;
+	let oomHit = false;
+	let currentPhase: "INSTALLING" | "BUILDING" | null = null;
+	const phasePeaks = new Map<
+		"INSTALLING" | "BUILDING",
+		{ peakBytes: number; method: MemoryMeasurementMethod }
+	>();
+	let setupSnapshot: {
+		peakBytes: number | null;
+		method: MemoryMeasurementMethod | null;
+		memoryLimitBytes: number | null;
+		phases: PhaseMemoryReading[];
+		oomHit: boolean;
+	} | null = null;
 	let sampler: ReturnType<typeof setInterval> | undefined;
+
+	const currentPhases = (): PhaseMemoryReading[] =>
+		[...phasePeaks.entries()].map(([phase, reading]) => ({
+			phase,
+			...reading,
+		}));
+
+	const freezeSetup = (): void => {
+		if (setupSnapshot) return;
+		setupSnapshot = {
+			peakBytes: peakMemoryBytes,
+			method: peakMethod,
+			memoryLimitBytes,
+			phases: currentPhases(),
+			oomHit,
+		};
+		if (sampler) {
+			clearInterval(sampler);
+			sampler = undefined;
+		}
+	};
 
 	const samplePeak = async (): Promise<void> => {
 		if (!sandbox) return;
 		try {
-			const observed = (await provider.stats(sandbox)).peakMemoryBytes;
-			peakMemoryBytes = peakFrom(observed, peakMemoryBytes);
+			const stats = await provider.stats(sandbox);
+			if (
+				stats.memoryLimitBytes !== undefined &&
+				stats.memoryLimitBytes !== null
+			) {
+				memoryLimitBytes = stats.memoryLimitBytes;
+			}
+			const observed = stats.peakMemoryBytes;
+			if (observed === null) return;
+			if (peakMemoryBytes === null || observed > peakMemoryBytes) {
+				peakMemoryBytes = observed;
+				peakMethod = stats.method ?? null;
+			} else if (peakMemoryBytes === observed && peakMethod === null) {
+				peakMethod = stats.method ?? null;
+			}
+			if (currentPhase) {
+				const phaseObserved = stats.currentMemoryBytes ?? observed;
+				const phaseMethod: MemoryMeasurementMethod =
+					stats.currentMemoryBytes !== null &&
+					stats.currentMemoryBytes !== undefined
+						? "sampling_1s"
+						: (stats.method ?? "sampling_1s");
+				const existing = phasePeaks.get(currentPhase);
+				if (!existing || phaseObserved > existing.peakBytes) {
+					phasePeaks.set(currentPhase, {
+						peakBytes: phaseObserved,
+						method: phaseMethod,
+					});
+				}
+			}
 		} catch {
 			return;
 		}
@@ -132,7 +202,14 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			clearInterval(sampler);
 			sampler = undefined;
 		}
-		await samplePeak();
+		if (!setupSnapshot) await samplePeak();
+		const measurement = setupSnapshot ?? {
+			peakBytes: peakFrom(peakMemoryBytes, null),
+			method: peakMethod,
+			memoryLimitBytes,
+			phases: currentPhases(),
+			oomHit,
+		};
 		if (sandbox) {
 			const handle = sandbox;
 			sandbox = undefined;
@@ -144,11 +221,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			report: {
 				...currentReport(),
 				executedCommands: steps,
-				setupRam:
-					patch.setupRam ??
-					estimateSetupRam(peakMemoryBytes, {
-						memoryLimitBytes: services.memoryLimitBytes,
-					}),
+				setupRam: patch.setupRam ?? analyzeSetupRam(measurement),
 				...patch,
 			},
 		});
@@ -172,6 +245,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			store,
 			id,
 		);
+		if (clone.exitCode === OOM_EXIT_CODE) oomHit = true;
 		if (clone.exitCode !== 0) {
 			await finish(outcomeFor(clone.exitCode), {
 				summary: failureSummary("CLONING", "", clone.exitCode),
@@ -206,12 +280,18 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			phase: "INSTALLING" | "BUILDING",
 			command: string,
 		): Promise<ExecResult> => {
-			const [result] = await Promise.all([
-				execStep(provider, handle, phase, command, command, steps, store, id),
-				samplePeak(),
-			]);
-			await samplePeak();
-			return result;
+			currentPhase = phase;
+			try {
+				const [result] = await Promise.all([
+					execStep(provider, handle, phase, command, command, steps, store, id),
+					samplePeak(),
+				]);
+				await samplePeak();
+				if (result.exitCode === OOM_EXIT_CODE) oomHit = true;
+				return result;
+			} finally {
+				currentPhase = null;
+			}
 		};
 
 		if (plan.kind === "unsupported") {
@@ -293,6 +373,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			);
 		}
 
+		freezeSetup();
 		store.update(id, { lifecycle: "RUNNING" });
 		const previewCommand =
 			plan.kind === "static" ? STATIC_SERVE_COMMAND : plan.commands.run;

@@ -59,6 +59,8 @@ async function result(base: string, id: string): Promise<JobReport> {
 	return (await res.json()) as JobReport;
 }
 
+const MB = 1024 * 1024;
+
 const npmRepo: FakeRepoOptions = {
 	files: {
 		"package.json": JSON.stringify({
@@ -183,21 +185,117 @@ describe("API", () => {
 		).toBe(true);
 	});
 
-	it("reports setup RAM from the observed container peak", async () => {
+	it("reports measured peak and local estimate separately", async () => {
 		const { base } = await startTestApp({
 			...npmRepo,
-			peakMemoryBytes: 200 * 1024 * 1024,
+			peakMemoryBytes: 200 * MB,
 		});
 		const started = await submit(base);
 		await waitForDone(base, started.id);
 		const report = await result(base, started.id);
-		expect(report.setupRam).toEqual({
+		expect(report.setupRam?.measuredPeak).toMatchObject({
+			value: 200,
+			unit: "MB",
+			kind: "measured",
+			method: "sampling_1s",
+			limitHit: false,
+			reliable: true,
+		});
+		expect(report.setupRam?.measuredPeak.caveat).toMatch(/sandbox measurement/);
+		expect(report.setupRam?.localEstimate).toMatchObject({
 			value: 762,
 			unit: "MB",
-			method: expect.stringContaining("1.25"),
-			caveat: expect.stringContaining("Uncalibrated"),
+			kind: "estimated",
+			limitHit: false,
 		});
+		expect(report.setupRam?.localEstimate.method).toContain("1.25");
+		expect(report.setupRam?.localEstimate.caveat).toMatch(/Uncalibrated/);
+		expect(report.setupRam?.localEstimate.caveat).not.toMatch(
+			/sandbox measurement/,
+		);
+		expect(
+			report.setupRam?.phases.map((phase) => [phase.phase, phase.value]),
+		).toEqual([
+			["INSTALLING", 200],
+			["BUILDING", 200],
+		]);
 		expect(report.runtimeRam).toBeNull();
+	});
+
+	it("records the cgroup peak method and per-phase sampled peaks", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			peakMemoryBytes: 260 * MB,
+			peakMethod: "cgroup_v2_memory_peak",
+			memoryLimitBytes: 4096 * MB,
+			statsByCommand: [
+				{
+					prefix: "npm ci",
+					stats: {
+						peakMemoryBytes: 120 * MB,
+						currentMemoryBytes: 110 * MB,
+						method: "cgroup_v2_memory_peak",
+					},
+				},
+				{
+					prefix: "npm run build",
+					stats: {
+						peakMemoryBytes: 260 * MB,
+						currentMemoryBytes: 240 * MB,
+						method: "cgroup_v2_memory_peak",
+					},
+				},
+			],
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.setupRam?.measuredPeak).toMatchObject({
+			value: 260,
+			kind: "measured",
+			method: "cgroup_v2_memory_peak",
+			limitHit: false,
+			reliable: true,
+		});
+		expect(report.setupRam?.measuredPeak.caveat).toMatch(
+			/cgroup v2 memory\.peak/,
+		);
+		expect(report.setupRam?.localEstimate.value).toBe(
+			Math.round(260 * 1.25) + 512,
+		);
+		expect(
+			report.setupRam?.phases.map((phase) => [
+				phase.phase,
+				phase.value,
+				phase.method,
+				phase.reliable,
+			]),
+		).toEqual([
+			["INSTALLING", 110, "sampling_1s", true],
+			["BUILDING", 240, "sampling_1s", true],
+		]);
+	});
+
+	it("flags a memory limit hit and does not present the peak as reliable", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			peakMemoryBytes: 4096 * MB,
+			peakMethod: "cgroup_v2_memory_peak",
+			memoryLimitBytes: 4096 * MB,
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.setupRam?.measuredPeak).toMatchObject({
+			value: 4096,
+			kind: "measured",
+			method: "cgroup_v2_memory_peak",
+			limitHit: true,
+			reliable: false,
+		});
+		expect(report.setupRam?.measuredPeak.caveat).toMatch(/memory limit/);
+		expect(report.setupRam?.localEstimate.caveat).toMatch(/lower-bound/);
 	});
 
 	it("leaves setup RAM empty when the provider reports no peak", async () => {
@@ -316,13 +414,22 @@ describe("API", () => {
 		expect(provider.execCalls).not.toContain("npm start");
 	});
 
-	it("maps an out-of-memory exit to LIMIT_REACHED", async () => {
+	it("maps an out-of-memory exit to LIMIT_REACHED and flags the peak", async () => {
 		const { base } = await startTestApp({
 			...npmRepo,
 			exitCodes: { "npm run build": 137 },
+			peakMemoryBytes: 800 * MB,
+			peakMethod: "cgroup_v2_memory_peak",
+			memoryLimitBytes: 4096 * MB,
 		});
 		const started = await submit(base);
 		expect((await waitForDone(base, started.id)).outcome).toBe("LIMIT_REACHED");
+		const report = await result(base, started.id);
+		expect(report.setupRam?.measuredPeak).toMatchObject({
+			limitHit: true,
+			reliable: false,
+		});
+		expect(report.setupRam?.measuredPeak.caveat).toMatch(/memory limit/);
 	});
 
 	it("reports a clone failure without detecting anything", async () => {
