@@ -5,6 +5,7 @@ import { createApp } from "../../src/api/app.js";
 import {
 	createAnalysisEngine,
 	parseGitHubRepoUrl,
+	STEP_TIMEOUT_MS,
 } from "../../src/engine/engine.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
@@ -265,24 +266,54 @@ describe("API", () => {
 
 		expect(done.outcome).toBe("FAILED");
 		const report = await result(base, started.id);
-		expect(report.summary).toContain("install");
+		expect(report.summary).toBe(
+			"Dependency installation failed: `npm ci` exited 1. Build was not attempted.",
+		);
 		expect(report.repository.commitSha).toBe("abc1234def");
 		expect(report.detectedCommands).toContain("npm ci");
+		expect(report.executedCommands.map((step) => step.phase)).toEqual([
+			"CLONING",
+			"INSTALLING",
+		]);
 		expect(report.executedCommands.at(-1)).toMatchObject({
 			phase: "INSTALLING",
 			outcome: "FAILED",
 			exitCode: 1,
 		});
+		expect(
+			provider.execCalls.some((call) => call.startsWith("npm run build")),
+		).toBe(false);
+		expect(
+			provider.execCalls.some((call) => call.startsWith("npm start")),
+		).toBe(false);
 		expect(provider.liveCount()).toBe(0);
 	});
 
-	it("maps a command timeout to TIMED_OUT", async () => {
-		const { base } = await startTestApp({
+	it("maps a per-step timeout to TIMED_OUT with the command recorded", async () => {
+		const { base, provider } = await startTestApp({
 			...npmRepo,
-			exitCodes: { "npm ci": 124 },
+			exitCodes: { "npm run build": 124 },
 		});
 		const started = await submit(base);
-		expect((await waitForDone(base, started.id)).outcome).toBe("TIMED_OUT");
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("TIMED_OUT");
+		const report = await result(base, started.id);
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "BUILDING",
+			command: "npm run build",
+			outcome: "TIMED_OUT",
+			exitCode: 124,
+		});
+		expect(report.summary).toBe(
+			"Build timed out after 600000 ms: `npm run build`. Preview startup was not attempted.",
+		);
+		const timeoutFor = (prefix: string) =>
+			provider.execOptions.find((option) => option.command.startsWith(prefix))
+				?.timeoutMs;
+		expect(timeoutFor("git clone")).toBe(STEP_TIMEOUT_MS.CLONING);
+		expect(timeoutFor("npm ci")).toBe(STEP_TIMEOUT_MS.INSTALLING);
+		expect(timeoutFor("npm run build")).toBe(STEP_TIMEOUT_MS.BUILDING);
+		expect(provider.execCalls).not.toContain("npm start");
 	});
 
 	it("maps an out-of-memory exit to LIMIT_REACHED", async () => {
@@ -411,6 +442,86 @@ describe("API", () => {
 				exitCode: null,
 			},
 		]);
+	});
+
+	it("bounds captured log output to a clipped tail", async () => {
+		const large = Array.from({ length: 300 }, (_, index) =>
+			index === 299 ? "last-line" : `line-${index}-${"x".repeat(600)}`,
+		).join("\n");
+		const { base } = await startTestApp({
+			...npmRepo,
+			outputs: { "npm ci": large },
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.logs.length).toBeLessThanOrEqual(200);
+		expect(report.logs.includes("last-line")).toBe(true);
+		expect(report.logs.some((line) => line.endsWith("… [truncated]"))).toBe(
+			true,
+		);
+		expect(report.logs.every((line) => line.length <= 520)).toBe(true);
+	});
+
+	it("runs workspace setup from root commands only", async () => {
+		const { base, provider } = await startTestApp({
+			files: {
+				"package.json": JSON.stringify({
+					workspaces: ["packages/*"],
+					scripts: { build: "tsc" },
+				}),
+				"package-lock.json": "{}",
+				"packages/sub/package.json": JSON.stringify({
+					scripts: { build: "vite build", start: "node sub.js" },
+				}),
+			},
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(
+			report.executedCommands.map((step) => [
+				step.phase,
+				step.command,
+				step.outcome,
+			]),
+		).toEqual([
+			["CLONING", "git clone --depth 1 <repo>", "SUCCESS"],
+			["INSTALLING", "npm ci", "SUCCESS"],
+			["BUILDING", "npm run build", "SUCCESS"],
+			["RUNNING", "(no start or dev script detected)", "NOT_SUPPORTED"],
+		]);
+		expect(
+			provider.execCalls.some(
+				(call) =>
+					call.includes("packages/sub") ||
+					call.includes("vite") ||
+					call.includes("sub.js"),
+			),
+		).toBe(false);
+	});
+
+	it("does not guess a nested workspace build when the root has none", async () => {
+		const { base } = await startTestApp({
+			files: {
+				"package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+				"package-lock.json": "{}",
+				"packages/sub/package.json": JSON.stringify({
+					scripts: { build: "vite build" },
+				}),
+			},
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.executedCommands.at(-2)).toEqual({
+			phase: "BUILDING",
+			command: "(no build script detected)",
+			outcome: "SKIPPED",
+			exitCode: null,
+		});
 	});
 
 	it("reports system status with sandbox availability", async () => {

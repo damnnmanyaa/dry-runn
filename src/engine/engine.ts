@@ -25,8 +25,15 @@ export interface EngineDependencies {
 	preview?: PreviewOptions;
 }
 
+export const STEP_TIMEOUT_MS = {
+	CLONING: 5 * 60_000,
+	INSTALLING: 10 * 60_000,
+	BUILDING: 10 * 60_000,
+} as const;
+
 const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
 const LOG_TAIL_LINES = 40;
+const MAX_LOG_LINE_CHARS = 500;
 const TIMEOUT_EXIT_CODE = 124;
 const OOM_EXIT_CODE = 137;
 
@@ -167,7 +174,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		);
 		if (clone.exitCode !== 0) {
 			await finish(outcomeFor(clone.exitCode), {
-				summary: `Cloning the repository failed (exit ${clone.exitCode}).`,
+				summary: failureSummary("CLONING", "", clone.exitCode),
 			});
 			return;
 		}
@@ -235,7 +242,11 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			);
 			if (result.exitCode !== 0) {
 				await finish(outcomeFor(result.exitCode), {
-					summary: `Setup failed during installing: \`${plan.commands.install}\` exited ${result.exitCode}.`,
+					summary: failureSummary(
+						"INSTALLING",
+						plan.commands.install,
+						result.exitCode,
+					),
 					repository,
 					detectedCommands: detectedCommands(plan),
 				});
@@ -259,7 +270,11 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			const result = await runStep(sandbox, "BUILDING", plan.commands.build);
 			if (result.exitCode !== 0) {
 				await finish(outcomeFor(result.exitCode), {
-					summary: `Setup failed during building: \`${plan.commands.build}\` exited ${result.exitCode}.`,
+					summary: failureSummary(
+						"BUILDING",
+						plan.commands.build,
+						result.exitCode,
+					),
 					repository,
 					detectedCommands: detectedCommands(plan),
 				});
@@ -358,14 +373,16 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 async function execStep(
 	provider: SandboxProvider,
 	sandbox: SandboxHandle,
-	phase: CommandStep["phase"],
+	phase: "CLONING" | "INSTALLING" | "BUILDING",
 	label: string,
 	command: string,
 	steps: CommandStep[],
 	store: InMemoryJobStore,
 	id: JobId,
 ): Promise<ExecResult> {
-	const result = await provider.exec(sandbox, command);
+	const result = await provider.exec(sandbox, command, {
+		timeoutMs: STEP_TIMEOUT_MS[phase],
+	});
 	steps.push({
 		phase,
 		command: label,
@@ -424,6 +441,37 @@ function outcomeFor(exitCode: number): JobOutcome {
 	return "FAILED";
 }
 
+function failureSummary(
+	phase: "CLONING" | "INSTALLING" | "BUILDING",
+	command: string,
+	exitCode: number,
+): string {
+	const subject =
+		phase === "CLONING"
+			? "Cloning the repository"
+			: phase === "INSTALLING"
+				? "Dependency installation"
+				: "Build";
+	const later =
+		phase === "INSTALLING"
+			? " Build was not attempted."
+			: phase === "BUILDING"
+				? " Preview startup was not attempted."
+				: "";
+	const commandPart = command ? `: \`${command}\`` : "";
+	const timeoutMs = STEP_TIMEOUT_MS[phase];
+	if (exitCode === TIMEOUT_EXIT_CODE) {
+		return `${subject} timed out after ${timeoutMs} ms${commandPart}.${later}`;
+	}
+	if (exitCode === OOM_EXIT_CODE) {
+		return `${subject} was stopped after exceeding the memory limit (exit ${OOM_EXIT_CODE})${commandPart}.${later}`;
+	}
+	if (command) {
+		return `${subject} failed: \`${command}\` exited ${exitCode}.${later}`;
+	}
+	return `${subject} failed (exit ${exitCode}).${later}`;
+}
+
 function commandOutcome(exitCode: number): CommandOutcome {
 	if (exitCode === 0) return "SUCCESS";
 	if (exitCode === TIMEOUT_EXIT_CODE) return "TIMED_OUT";
@@ -445,7 +493,14 @@ function recordNonExecuted(
 function logTail(store: InMemoryJobStore, id: JobId, output: string): void {
 	const lines = output.split("\n").map((line) => line.trimEnd());
 	while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-	for (const line of lines.slice(-LOG_TAIL_LINES)) store.appendLog(id, line);
+	for (const line of lines.slice(-LOG_TAIL_LINES)) {
+		store.appendLog(
+			id,
+			line.length > MAX_LOG_LINE_CHARS
+				? `${line.slice(0, MAX_LOG_LINE_CHARS)}… [truncated]`
+				: line,
+		);
+	}
 }
 
 function emptyReport(repoUrl: string): JobReport {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createAnalysisEngine } from "../../src/engine/engine.js";
+import { InMemoryJobStore } from "../../src/jobs/store.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
+import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
 
 const enabled = process.env.DOCKER_INTEGRATION === "1";
 
@@ -23,4 +26,73 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			await provider.destroy(sandbox);
 		}
 	}, 120_000);
+
+	it("honours a per-call timeout override and reports it", async () => {
+		const provider = new DockerSandboxProvider();
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const result = await provider.exec(sandbox, "sleep 5", {
+				timeoutMs: 500,
+			});
+			expect(result.exitCode).toBe(124);
+			expect(result.stderr).toContain("timed out after 500 ms");
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("bounds large command output and notes truncation", async () => {
+		const provider = new DockerSandboxProvider();
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const result = await provider.exec(
+				sandbox,
+				`node -e "process.stdout.write('x'.repeat(${MAX_COMMAND_OUTPUT_BYTES + 100_000}))"`,
+			);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout.length).toBeLessThanOrEqual(
+				MAX_COMMAND_OUTPUT_BYTES,
+			);
+			expect(result.stderr).toContain(
+				`output truncated at ${MAX_COMMAND_OUTPUT_BYTES} bytes`,
+			);
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("runs setup validation against a real repository", async () => {
+		const engine = createAnalysisEngine({
+			store: new InMemoryJobStore(),
+			provider: new DockerSandboxProvider(),
+		});
+		const job = engine.startJob("https://github.com/jonschlinkert/is-odd");
+		for (let attempt = 0; attempt < 600; attempt += 1) {
+			const current = engine.getJob(job.id);
+			if (current.lifecycle === "DONE") {
+				expect(current.outcome).toBe("SUCCESS");
+				expect(
+					current.report?.executedCommands.map((step) => [
+						step.phase,
+						step.outcome,
+					]),
+				).toEqual([
+					["CLONING", "SUCCESS"],
+					["INSTALLING", "SUCCESS"],
+					["BUILDING", "SKIPPED"],
+					["RUNNING", "NOT_SUPPORTED"],
+				]);
+				expect(current.report?.executedCommands[2]?.command).toBe(
+					"(no build script detected)",
+				);
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 200));
+		}
+		throw new Error("job did not finish");
+	}, 240_000);
 });

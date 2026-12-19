@@ -3,13 +3,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
 import { demuxDockerStream } from "./docker-stream.js";
-import type {
-	CreateSandboxInput,
-	ExecResult,
-	ExposedPort,
-	SandboxHandle,
-	SandboxProvider,
-	SandboxStats,
+import {
+	type CreateSandboxInput,
+	type ExecOptions,
+	type ExecResult,
+	type ExposedPort,
+	MAX_COMMAND_OUTPUT_BYTES,
+	type SandboxHandle,
+	type SandboxProvider,
+	type SandboxStats,
 } from "./provider.js";
 
 export const DEVELOPMENT_SANDBOX = {
@@ -115,9 +117,14 @@ export class DockerSandboxProvider implements SandboxProvider {
 		return { id: container.id };
 	}
 
-	async exec(sandbox: SandboxHandle, command: string): Promise<ExecResult> {
+	async exec(
+		sandbox: SandboxHandle,
+		command: string,
+		options: ExecOptions = {},
+	): Promise<ExecResult> {
 		const container = this.require(sandbox);
 		const started = performance.now();
+		const timeoutMs = options.timeoutMs ?? this.timeoutMs;
 		const session = await container.exec({
 			Cmd: ["sh", "-lc", command],
 			WorkingDir: WORKDIR,
@@ -126,18 +133,21 @@ export class DockerSandboxProvider implements SandboxProvider {
 			Tty: false,
 		});
 		const stream = await session.start({ hijack: true, stdin: false });
-		const { buffer, timedOut } = await collectWithTimeout(
+		const { buffer, timedOut, truncated } = await collectWithTimeout(
 			stream,
-			this.timeoutMs,
+			timeoutMs,
+			MAX_COMMAND_OUTPUT_BYTES,
 		);
 		const output = demuxDockerStream(buffer);
 		const inspect = await session.inspect();
+		let stderr = output.stderr;
+		if (timedOut) stderr += `timed out after ${timeoutMs} ms\n`;
+		if (truncated)
+			stderr += `output truncated at ${MAX_COMMAND_OUTPUT_BYTES} bytes\n`;
 		return {
 			exitCode: timedOut ? KILLED_EXIT_CODE : (inspect.ExitCode ?? -1),
 			stdout: output.stdout,
-			stderr: timedOut
-				? `${output.stderr}timed out after ${this.timeoutMs} ms\n`
-				: output.stderr,
+			stderr,
 			durationMs: Math.round(performance.now() - started),
 		};
 	}
@@ -228,21 +238,37 @@ function resolveSocketPath(): string | undefined {
 function collectWithTimeout(
 	stream: NodeJS.ReadableStream & { destroy?: () => void },
 	timeoutMs: number,
-): Promise<{ buffer: Buffer; timedOut: boolean }> {
+	maxBytes: number,
+): Promise<{ buffer: Buffer; timedOut: boolean; truncated: boolean }> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
+		let stored = 0;
 		let timedOut = false;
+		let truncated = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
 			stream.destroy?.();
-			resolve({ buffer: Buffer.concat(chunks), timedOut });
+			resolve({ buffer: Buffer.concat(chunks), timedOut, truncated });
 		}, timeoutMs);
 		stream.on("data", (chunk: Buffer | string) => {
-			chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+			const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			const remaining = maxBytes - stored;
+			if (remaining <= 0) {
+				truncated = true;
+				return;
+			}
+			if (data.length > remaining) {
+				chunks.push(data.subarray(0, remaining));
+				stored += remaining;
+				truncated = true;
+				return;
+			}
+			chunks.push(data);
+			stored += data.length;
 		});
 		stream.on("end", () => {
 			clearTimeout(timer);
-			resolve({ buffer: Buffer.concat(chunks), timedOut });
+			resolve({ buffer: Buffer.concat(chunks), timedOut, truncated });
 		});
 		stream.on("error", (error) => {
 			clearTimeout(timer);

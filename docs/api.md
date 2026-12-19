@@ -72,7 +72,7 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
 }
 ```
 
-`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Logs are capped at 200 lines of 2,000 characters.
+`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters.
 
 ### 1.5 Shared lifecycle and outcome
 
@@ -89,6 +89,8 @@ Both interfaces consume the same values; neither may invent new ones:
 - Non-executed entries carry a descriptive label in `command` and `exitCode: null`.
 
 Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/build exit 124 → `TIMED_OUT`; exit 137 → job `LIMIT_REACHED` (the command row itself is `FAILED`); a preview that fails to start after setup → `PARTIAL`; unsupported detection → `PARTIAL`; `SKIPPED` and `NOT_SUPPORTED` never fail the job.
+
+**Step timeouts and output bounds (F4.3):** each phase has its own timeout budget (`STEP_TIMEOUT_MS`: cloning 5 min, installing 10 min, building 10 min; uncalibrated development constants). The provider honours a per-call `timeoutMs` override; a timeout is recorded as command `TIMED_OUT` with exit code 124 and job `TIMED_OUT`. Installation is validated before the build starts: a failed or timed-out install never runs the build, and the failure summary names the phase, command, exit code and skipped later step (for example "Dependency installation failed: `npm ci` exited 1. Build was not attempted."). Each provider command captures at most 256 KiB (`MAX_COMMAND_OUTPUT_BYTES`); overflow is discarded and noted on stderr as a truncation line. Workspace repositories run the root install/build commands from F4.1 detection; nested package commands are never guessed.
 
 Allowed transitions:
 
@@ -222,6 +224,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Change | Epic | Notes |
 | --- | --- | --- |
 | Command outcome model (`outcome` on `executedCommands`, SKIPPED / NOT_SUPPORTED phases, preview failure → `PARTIAL`) | F4.2 (implemented) | Migration from `status: succeeded/failed/skipped`; documented in §1.5 and `docs/report-schema.md` |
+| Install/build validation (per-step timeouts, install-gated build, failure summaries, bounded output, root-only workspace commands) | F4.3 (implemented) | `STEP_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_BYTES`, 40-line/500-char log tail; documented in §1.5 |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

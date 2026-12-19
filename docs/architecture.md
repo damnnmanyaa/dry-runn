@@ -91,6 +91,7 @@ These are static import checks, so a violation fails the suite rather than being
 - The engine is still a single file; E3/E5/E6 may split it into inspection, execution and reporting modules behind the same entry point.
 - The MCP adapter depends on the HTTP API being reachable; that is deliberate for process isolation (D22) and is why it takes a base URL.
 - Job state is in memory (audit §3), so a restart loses jobs; the engine boundary does not fix that and does not pretend to.
+- Per-step timeouts (5/10/10 min) and the 256 KiB per-command output cap are uncalibrated development constants (F4.3); they are not production-validated limits.
 
 ## Out of scope in F1.6
 
