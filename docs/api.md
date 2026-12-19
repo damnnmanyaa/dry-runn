@@ -62,7 +62,7 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
   "repository": { "url": "…", "defaultBranch": "…", "commitSha": "…", "projectType": "node" },
   "description": { "text": "…", "sourceBasis": "readme" } ,
   "detectedCommands": ["npm ci", "npm run build", "npm start"],
-  "executedCommands": [{ "phase": "INSTALLING", "command": "npm ci", "status": "succeeded", "exitCode": 0 }],
+  "executedCommands": [{ "phase": "INSTALLING", "command": "npm ci", "outcome": "SUCCESS", "exitCode": 0 }],
   "setupRam": { "value": 711, "unit": "MB", "method": "…", "caveat": "…" },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
@@ -80,6 +80,15 @@ Both interfaces consume the same values; neither may invent new ones:
 
 - Lifecycle: `QUEUED, CLONING, DETECTING, INSTALLING, BUILDING, RUNNING, DONE, EXPIRED`.
 - Outcome: `SUCCESS, PARTIAL, FAILED, TIMED_OUT, LIMIT_REACHED`; `null` until the job reaches `DONE`.
+
+**Command outcomes (F4.2):** every entry in `executedCommands` is `{ phase, command, outcome, exitCode }`. `outcome` is one of `SUCCESS, FAILED, SKIPPED, TIMED_OUT, NOT_SUPPORTED` (spec §6.2). The previous `status` field (`succeeded`/`failed`/`skipped`) was migrated in F4.2; see §7 for the migration note.
+
+- `SUCCESS` / `FAILED` / `TIMED_OUT`: the phase's command ran; `exitCode` is the command exit code (124 maps to `TIMED_OUT`).
+- `SKIPPED`: the phase applies but no command exists for this project, for example `(no build script detected)` or a static site with no install/build step. `exitCode` is `null`.
+- `NOT_SUPPORTED`: the phase cannot run for this project, for example `(no start or dev script detected)` or `(not supported for this project)` on an unsupported repository. `exitCode` is `null`.
+- Non-executed entries carry a descriptive label in `command` and `exitCode: null`.
+
+Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/build exit 124 → `TIMED_OUT`; exit 137 → job `LIMIT_REACHED` (the command row itself is `FAILED`); a preview that fails to start after setup → `PARTIAL`; unsupported detection → `PARTIAL`; `SKIPPED` and `NOT_SUPPORTED` never fail the job.
 
 Allowed transitions:
 
@@ -103,7 +112,7 @@ Recorded so they are fixed deliberately, not by accident (audit P5, P6):
 | --- | --- | --- | --- |
 | Malformed JSON body | 500 | 400 with `{"error":…}` | F1.3 contract; implementation in E4 (setup/execution hardening) is the earliest sensible slot |
 | `GET /jobs/:id/result` after `EXPIRED` | 404 "result not ready" | The report must remain retrievable while it is retained | E6, with the v1 report route |
-| Outcome vocabulary | `SUCCESS/PARTIAL/FAILED/TIMED_OUT/LIMIT_REACHED` | Same values; spec §6.2's `SKIPPED`/`NOT_SUPPORTED` map onto step status and `issues`, not onto `outcome` | F1.2 migration table; E4/E6 |
+| Outcome vocabulary | Step `status` (`succeeded`/`failed`/`skipped`) and preview failure still yielding `SUCCESS` | Resolved by F4.2: command `outcome` uses spec §6.2 values; job `outcome` values unchanged; preview failure yields `PARTIAL`; mapping in §1.5 | `docs/report-schema.md` mapping table |
 
 ---
 
@@ -212,6 +221,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 
 | Change | Epic | Notes |
 | --- | --- | --- |
+| Command outcome model (`outcome` on `executedCommands`, SKIPPED / NOT_SUPPORTED phases, preview failure → `PARTIAL`) | F4.2 (implemented) | Migration from `status: succeeded/failed/skipped`; documented in §1.5 and `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

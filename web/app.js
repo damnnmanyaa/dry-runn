@@ -298,7 +298,21 @@ function renderExecution(report) {
 	const tbody = document.querySelector("#exec-commands tbody");
 	tbody.replaceChildren();
 	for (const step of report?.executedCommands ?? []) {
-		tbody.append(row(step.phase, step.command, step.status, step.exitCode));
+		const tr = document.createElement("tr");
+		for (const value of [step.phase, step.command]) {
+			const td = document.createElement("td");
+			td.textContent = value ?? "—";
+			tr.append(td);
+		}
+		const outcome = document.createElement("td");
+		outcome.append(outcomeBadge(step));
+		const exit = document.createElement("td");
+		exit.textContent =
+			step.exitCode === null || step.exitCode === undefined
+				? "—"
+				: String(step.exitCode);
+		tr.append(outcome, exit);
+		tbody.append(tr);
 	}
 	fillList("#exec-errors", report?.errors ?? []);
 	document.querySelector("#exec-ram").textContent = report?.setupRam
@@ -888,7 +902,7 @@ function buildCommandList(commands) {
 function buildStepsTable(steps) {
 	const table = document.createElement("table");
 	const head = document.createElement("thead");
-	head.append(rowFromCells("th", ["Phase", "Command", "Status", "Exit code"]));
+	head.append(rowFromCells("th", ["Phase", "Command", "Outcome", "Exit code"]));
 	const body = document.createElement("tbody");
 	for (const step of steps) {
 		const tr = document.createElement("tr");
@@ -903,7 +917,7 @@ function buildStepsTable(steps) {
 			copyButton(step.command, `Copy command ${step.command}`),
 		);
 		const status = document.createElement("td");
-		status.textContent = step.status;
+		status.append(outcomeBadge(step));
 		const exit = document.createElement("td");
 		exit.textContent = step.exitCode === null ? "—" : String(step.exitCode);
 		tr.append(phase, command, status, exit);
@@ -1048,6 +1062,28 @@ function formatRam(ram) {
 	return `${ram.value} ${ram.unit} · method: ${ram.method} · caveat: ${ram.caveat}`;
 }
 
+const OUTCOME_STATES = {
+	SUCCESS: "ok",
+	FAILED: "error",
+	TIMED_OUT: "warn",
+	SKIPPED: "neutral",
+	NOT_SUPPORTED: "neutral",
+};
+
+function normalizeOutcome(value) {
+	const upper = String(value ?? "").toUpperCase();
+	return upper in OUTCOME_STATES ? upper : String(value ?? "—");
+}
+
+function outcomeBadge(step) {
+	const badge = document.createElement("span");
+	badge.className = "badge";
+	const normalized = normalizeOutcome(step.outcome ?? step.status);
+	badge.dataset.state = OUTCOME_STATES[normalized] ?? "neutral";
+	badge.textContent = normalized;
+	return badge;
+}
+
 function setStatus(job) {
 	document.querySelector("#job-id").textContent = job.id;
 	document.querySelector("#exec-repo").textContent = job.repoUrl;
@@ -1057,7 +1093,13 @@ function setStatus(job) {
 	const outcome = document.querySelector("#outcome");
 	outcome.textContent = job.outcome ?? "(pending)";
 	outcome.dataset.state =
-		job.outcome === "SUCCESS" ? "ok" : job.outcome ? "warn" : "checking";
+		job.outcome === "SUCCESS"
+			? "ok"
+			: job.outcome === "PARTIAL"
+				? "warn"
+				: job.outcome
+					? "error"
+					: "checking";
 	renderStages(job.lifecycle);
 	renderExecution(job.report);
 	if (isTerminal(job.lifecycle)) {
@@ -1077,16 +1119,6 @@ function fillList(selector, items) {
 		li.textContent = item;
 		list.append(li);
 	}
-}
-
-function row(...cells) {
-	const tr = document.createElement("tr");
-	for (const cell of cells) {
-		const td = document.createElement("td");
-		td.textContent = cell ?? "(none)";
-		tr.append(td);
-	}
-	return tr;
 }
 
 function show(element) {

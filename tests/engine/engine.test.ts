@@ -43,10 +43,13 @@ describe("analysis engine", () => {
 		const job = engine.startJob("https://github.com/owner/repo");
 		const done = await untilDone(engine, job.id);
 		expect(done.outcome).toBe("SUCCESS");
-		expect(done.report?.executedCommands.map((step) => step.command)).toEqual([
-			"git clone --depth 1 <repo>",
-			"npm ci",
-			"npm run build",
+		expect(
+			done.report?.executedCommands.map((step) => [step.command, step.outcome]),
+		).toEqual([
+			["git clone --depth 1 <repo>", "SUCCESS"],
+			["npm ci", "SUCCESS"],
+			["npm run build", "SUCCESS"],
+			["(no start or dev script detected)", "NOT_SUPPORTED"],
 		]);
 		expect(provider.liveCount()).toBe(0);
 	});

@@ -10,6 +10,15 @@ export const JOB_LIFECYCLES = [
 ] as const;
 export type JobLifecycle = (typeof JOB_LIFECYCLES)[number];
 
+export const COMMAND_OUTCOMES = [
+	"SUCCESS",
+	"FAILED",
+	"SKIPPED",
+	"TIMED_OUT",
+	"NOT_SUPPORTED",
+] as const;
+export type CommandOutcome = (typeof COMMAND_OUTCOMES)[number];
+
 export const JOB_OUTCOMES = [
 	"SUCCESS",
 	"PARTIAL",
