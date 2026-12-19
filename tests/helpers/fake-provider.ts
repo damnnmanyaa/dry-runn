@@ -3,8 +3,10 @@ import type {
 	ExecOptions,
 	ExecResult,
 	ExposedPort,
+	MemoryMeasurementMethod,
 	SandboxHandle,
 	SandboxProvider,
+	SandboxStats,
 } from "../../src/sandbox/provider.js";
 
 export interface FakeRepoOptions {
@@ -13,6 +15,13 @@ export interface FakeRepoOptions {
 	peakMemoryBytes?: number | null;
 	available?: boolean;
 	outputs?: Record<string, string>;
+	peakMethod?: MemoryMeasurementMethod;
+	currentMemoryBytes?: number | null;
+	memoryLimitBytes?: number | null;
+	statsByCommand?: {
+		prefix: string;
+		stats: Partial<SandboxStats>;
+	}[];
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -30,6 +39,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 	}[] = [];
 	readonly destroyed: string[] = [];
 	private readonly live = new Set<string>();
+	private activeStats: Partial<SandboxStats> = {};
 	private counter = 0;
 
 	constructor(private readonly options: FakeRepoOptions = {}) {}
@@ -49,6 +59,10 @@ export class FakeSandboxProvider implements SandboxProvider {
 	): Promise<ExecResult> {
 		this.execCalls.push(command);
 		this.execOptions.push({ command, timeoutMs: options?.timeoutMs });
+		const matchingStats = (this.options.statsByCommand ?? []).find((entry) =>
+			command.startsWith(entry.prefix),
+		);
+		this.activeStats = matchingStats?.stats ?? {};
 		const files = this.options.files ?? {};
 		for (const [prefix, exitCode] of Object.entries(
 			this.options.exitCodes ?? {},
@@ -83,8 +97,17 @@ export class FakeSandboxProvider implements SandboxProvider {
 		return this.options.available ?? true;
 	}
 
-	async stats(): Promise<{ peakMemoryBytes: number | null }> {
-		return { peakMemoryBytes: this.options.peakMemoryBytes ?? null };
+	async stats(): Promise<SandboxStats> {
+		const peakMemoryBytes = this.options.peakMemoryBytes ?? null;
+		return {
+			peakMemoryBytes,
+			method:
+				this.options.peakMethod ??
+				(peakMemoryBytes !== null ? "sampling_1s" : null),
+			currentMemoryBytes: this.options.currentMemoryBytes ?? null,
+			memoryLimitBytes: this.options.memoryLimitBytes ?? null,
+			...this.activeStats,
+		};
 	}
 
 	async exposePort(

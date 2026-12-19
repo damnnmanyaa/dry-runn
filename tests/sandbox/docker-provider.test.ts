@@ -23,6 +23,7 @@ function fakeClient(
 		exitCode?: number;
 		hostPort?: string;
 		hang?: boolean;
+		cgroupPeak?: number;
 	} = {},
 ) {
 	const recorded: Recorded = { created: [], executed: [], removed: [] };
@@ -39,12 +40,21 @@ function fakeClient(
 				id: `container-${counter}`,
 				start: async () => undefined,
 				exec: async (execOptions) => {
-					recorded.executed.push(execOptions.Cmd.join(" "));
+					const command = execOptions.Cmd.join(" ");
+					recorded.executed.push(command);
 					return {
-						start: async () =>
-							options.hang
-								? new Readable({ read() {} })
-								: Readable.from([frames]),
+						start: async () => {
+							if (options.hang) return new Readable({ read() {} });
+							if (
+								options.cgroupPeak !== undefined &&
+								command.includes("memory.peak")
+							) {
+								return Readable.from([
+									encodeDockerStreamFrame(1, `${options.cgroupPeak}\n`),
+								]);
+							}
+							return Readable.from([frames]);
+						},
 						inspect: async () => ({ ExitCode: options.exitCode ?? 0 }),
 					} satisfies ExecSession;
 				},
@@ -160,13 +170,32 @@ describe("DockerSandboxProvider", () => {
 		);
 	});
 
-	it("reports the container peak memory", async () => {
+	it("prefers cgroup v2 memory.peak when it is available", async () => {
+		const { client } = fakeClient({ cgroupPeak: 4321 });
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		expect(await provider.stats(sandbox)).toEqual({
+			peakMemoryBytes: 4321,
+			method: "cgroup_v2_memory_peak",
+			currentMemoryBytes: 100,
+			memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
+		});
+	});
+
+	it("falls back to the sampled container peak with a recorded method", async () => {
 		const { client } = fakeClient();
 		const provider = new DockerSandboxProvider({ client });
 		const sandbox = await provider.create({
 			repoUrl: "https://github.com/owner/repo",
 		});
-		expect(await provider.stats(sandbox)).toEqual({ peakMemoryBytes: 1234 });
+		expect(await provider.stats(sandbox)).toEqual({
+			peakMemoryBytes: 1234,
+			method: "sampling_1s",
+			currentMemoryBytes: 100,
+			memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
+		});
 	});
 
 	it("exposes a published port and refuses an unpublished one", async () => {

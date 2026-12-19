@@ -57,10 +57,16 @@ interface ResourceValue {
   kind: "measured" | "estimated" | "unavailable";
   method: string;
   caveat: string;
+  limitHit?: boolean;   // F4.4: sandbox hit its memory limit
+  reliable?: boolean;   // F4.4: false when limitHit (cap, not a reliable peak)
+}
+
+interface PhaseResourceValue extends ResourceValue {
+  phase: "installing" | "building";
 }
 ```
 
-Setup RAM keeps its two halves apart: `setupRam.measuredPeak` and `setupRam.localEstimate`. Runtime RAM, runtime CPU and disk are separate fields.
+Setup RAM keeps its two halves apart: `setupRam.measuredPeak` (measured, with the measurement method and limit flags) and `setupRam.localEstimate` (estimated). `setupRam.phases` (optional) carries per-phase measured peaks. Runtime RAM, runtime CPU and disk are separate fields.
 
 ## Sections
 
@@ -122,14 +128,16 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 | `executedCommands[].phase/command/exitCode` | `execution.steps` |
 | `executedCommands[].outcome` (`SUCCESS`/`FAILED`/`SKIPPED`/`TIMED_OUT`/`NOT_SUPPORTED`, added by F4.2) | `execution.steps[].status` (lower-case `success`/`failed`/`skipped`/`timed_out`/`not_supported`) |
 | Non-executed entries (`exitCode: null`, descriptive `command` such as `(no build script detected)`) | `execution.steps` with `skipped` / `not_supported` status |
-| `setupRam` | `requirements.setupRam.localEstimate`; measured peak goes to `measuredPeak` |
+| `setupRam.measuredPeak` (F4.4) | `requirements.setupRam.measuredPeak` (`kind: "measured"`, `limitHit`/`reliable` carried) |
+| `setupRam.localEstimate` (F4.4; was the old `setupRam.value`) | `requirements.setupRam.localEstimate` (`kind: "estimated"`) |
+| `setupRam.phases[]` (F4.4) | `requirements.setupRam.phases[]` (optional, lower-case phases, `kind: "measured"`) |
 | `runtimeRam` | `requirements.runtimeRam` |
 | `preview` | `preview` |
 | `logs` | `execution.logs.lines` with `truncated`/`omittedLineCount` |
 | `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
 | `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue.
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`.
 
 ## Out of scope in F1.2
 

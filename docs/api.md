@@ -63,7 +63,11 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
   "description": { "text": "…", "sourceBasis": "readme" } ,
   "detectedCommands": ["npm ci", "npm run build", "npm start"],
   "executedCommands": [{ "phase": "INSTALLING", "command": "npm ci", "outcome": "SUCCESS", "exitCode": 0 }],
-  "setupRam": { "value": 711, "unit": "MB", "method": "…", "caveat": "…" },
+  "setupRam": {
+    "measuredPeak": { "value": 160, "unit": "MB", "kind": "measured", "method": "cgroup_v2_memory_peak", "caveat": "…", "limitHit": false, "reliable": true },
+    "localEstimate": { "value": 712, "unit": "MB", "kind": "estimated", "method": "…", "caveat": "…", "limitHit": false },
+    "phases": [{ "phase": "INSTALLING", "value": 160, "unit": "MB", "kind": "measured", "method": "sampling_1s", "caveat": "…", "limitHit": false, "reliable": true }]
+  },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
   "summary": "…",
@@ -73,6 +77,16 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
 ```
 
 `description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters.
+
+**Setup RAM (F4.4):** `setupRam` is `null` when no peak was measured. Otherwise it keeps measured and estimated values apart:
+
+- `measuredPeak` — measured sandbox peak in MB, with `method` recorded per run (`cgroup_v2_memory_peak` when the provider read cgroup v2 `memory.peak`, otherwise `sampling_1s` from the one-second container-polling fallback). If the memory limit was hit (peak reached the limit or a command exited 137), `limitHit` is `true` and `reliable` is `false`; the caveat says it is the cap, not a reliable peak.
+- `localEstimate` — estimated local setup RAM (`peak × 1.25 + 512 MB`, uncalibrated), `kind: "estimated"`, with its own caveat (a lower bound when the cap was hit).
+- `phases` — measured peaks captured per `INSTALLING` / `BUILDING` phase, each with its own `method`. Per-phase peaks use sampled current memory (`sampling_1s`) when the provider exposes it, otherwise the provider peak reading observed during that phase.
+
+Setup measurement is frozen before `RUNNING` so preview startup does not contaminate the setup RAM value. Docker prefers `/sys/fs/cgroup/memory.peak` and falls back to container-stat sampling.
+
+**Migration note (F4.4):** before F4.4, `setupRam` was a single `{ value, unit, method, caveat }` whose `value` was the local estimate. That value now lives at `setupRam.localEstimate.value`; `measuredPeak` and `phases` are new fields.
 
 ### 1.5 Shared lifecycle and outcome
 
@@ -225,6 +239,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | --- | --- | --- |
 | Command outcome model (`outcome` on `executedCommands`, SKIPPED / NOT_SUPPORTED phases, preview failure → `PARTIAL`) | F4.2 (implemented) | Migration from `status: succeeded/failed/skipped`; documented in §1.5 and `docs/report-schema.md` |
 | Install/build validation (per-step timeouts, install-gated build, failure summaries, bounded output, root-only workspace commands) | F4.3 (implemented) | `STEP_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_BYTES`, 40-line/500-char log tail; documented in §1.5 |
+| Setup RAM measurement model (`setupRam.measuredPeak` / `localEstimate` / `phases`, recorded method, limit-hit flags) | F4.4 (implemented) | Migrated from single `setupRam` estimate shown in §1.4; documented in §1.5 and `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

@@ -144,12 +144,19 @@ export interface ResourceValue {
 	kind: MeasurementKind;
 	method: string;
 	caveat: string;
+	limitHit?: boolean;
+	reliable?: boolean;
+}
+
+export interface PhaseResourceValue extends ResourceValue {
+	phase: "installing" | "building";
 }
 
 export interface SystemRequirements {
 	setupRam: {
 		measuredPeak: ResourceValue;
 		localEstimate: ResourceValue;
+		phases?: PhaseResourceValue[];
 	};
 	runtimeRam: ResourceValue;
 	runtimeCpu: ResourceValue;
@@ -315,6 +322,7 @@ export function createEmptyReport(header: ReportHeader): RepositoryReportV1 {
 			setupRam: {
 				measuredPeak: unavailableMeasurement("not measured"),
 				localEstimate: unavailableMeasurement("not estimated"),
+				phases: [],
 			},
 			runtimeRam: unavailableMeasurement("runtime not inspected"),
 			runtimeCpu: unavailableMeasurement("runtime not inspected"),
