@@ -179,16 +179,122 @@ describe("detectSetup", () => {
 		expect(plan.notes.join(" ")).toMatch(/index\.htm/);
 	});
 
-	it("reports detected unsupported ecosystems with a reason", async () => {
-		const python = detectSetup(await loadDetectionInput(fixture("python")));
-		expect(python.kind).toBe("unsupported");
-		expect(python.reason).toMatch(/Python project detected/);
-		expect(python.reason).toMatch(/not supported yet/);
-		expect(python.detectedFiles).toEqual([
-			"pyproject.toml",
-			"requirements.txt",
-		]);
+	it("detects Python projects and installs from requirements.txt", async () => {
+		const plan = detectSetup(await loadDetectionInput(fixture("python")));
+		expect(plan.kind).toBe("python");
+		expect(plan.packageManager).toBeNull();
+		expect(plan.commands).toEqual({
+			install:
+				"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt",
+			build: null,
+			run: null,
+		});
+		expect(plan.detectedFiles).toEqual(["requirements.txt", "pyproject.toml"]);
+		const notes = plan.notes.join(" ");
+		expect(notes).toMatch(/both requirements\.txt and pyproject\.toml/);
+		expect(notes).toMatch(/no Python build step detected/);
+		expect(notes).toMatch(
+			/no Python start command detected; runtime startup is not supported yet/,
+		);
+	});
 
+	it("installs pyproject.toml projects that declare project or build-system", () => {
+		const project = detectSetup({
+			paths: ["pyproject.toml"],
+			packageJson: null,
+			pyprojectToml: '[project]\nname = "demo"\n',
+		});
+		expect(project.kind).toBe("python");
+		expect(project.commands.install).toBe(
+			"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir .",
+		);
+		const buildSystem = detectSetup({
+			paths: ["pyproject.toml"],
+			packageJson: null,
+			pyprojectToml: '[build-system]\nrequires = ["setuptools"]\n',
+		});
+		expect(buildSystem.kind).toBe("python");
+		expect(buildSystem.commands.install).toContain(
+			"pip install --no-cache-dir .",
+		);
+	});
+
+	it("records tool-only pyproject.toml with no install command", () => {
+		const plan = detectSetup({
+			paths: ["pyproject.toml"],
+			packageJson: null,
+			pyprojectToml: "[tool.ruff]\nline-length = 88\n",
+		});
+		expect(plan.kind).toBe("python");
+		expect(plan.commands.install).toBeNull();
+		expect(plan.commands.build).toBeNull();
+		expect(plan.notes.join(" ")).toMatch(
+			/pyproject\.toml has no \[project\] or \[build-system\]/,
+		);
+	});
+
+	it("reports Python manifests outside requirements.txt and pyproject.toml", () => {
+		const setupPy = detectSetup({
+			paths: ["setup.py", "Pipfile"],
+			packageJson: null,
+		});
+		expect(setupPy.kind).toBe("unsupported");
+		expect(setupPy.reason).toBe(
+			"Python project detected (setup.py, Pipfile); automatic setup supports requirements.txt and pyproject.toml only",
+		);
+		const devRequirements = detectSetup({
+			paths: ["requirements-dev.txt"],
+			packageJson: null,
+		});
+		expect(devRequirements.kind).toBe("unsupported");
+		expect(devRequirements.reason).toMatch(
+			/requirements\.txt and pyproject\.toml only/,
+		);
+	});
+
+	it("still installs from requirements.txt when setup.py is also present", () => {
+		const plan = detectSetup({
+			paths: ["requirements.txt", "setup.py"],
+			packageJson: null,
+			requirementsTxt: "flask\n",
+		});
+		expect(plan.kind).toBe("python");
+		expect(plan.detectedFiles).toEqual(["requirements.txt", "setup.py"]);
+		expect(plan.notes.join(" ")).toMatch(/unsupported Python manifest\(s\)/);
+	});
+
+	it("prefers Python manifests over a static index", () => {
+		const plan = detectSetup({
+			paths: ["index.html", "requirements.txt"],
+			packageJson: null,
+			requirementsTxt: "flask\n",
+		});
+		expect(plan.kind).toBe("python");
+	});
+
+	it("notes nested Python manifests and explains a nested-only root", () => {
+		const root = detectSetup({
+			paths: ["requirements.txt", "services/api/requirements.txt"],
+			packageJson: null,
+			requirementsTxt: "flask\n",
+		});
+		expect(root.kind).toBe("python");
+		expect(root.workspacePackages).toEqual([]);
+		expect(root.notes.join(" ")).toMatch(
+			/nested Python manifests detected: services\/api\/requirements\.txt; setup runs from the repository root only/,
+		);
+
+		const nestedOnly = detectSetup({
+			paths: ["services/api/pyproject.toml"],
+			packageJson: null,
+		});
+		expect(nestedOnly.kind).toBe("unsupported");
+		expect(nestedOnly.reason).toMatch(
+			/nested Python manifests found at services\/api\/pyproject\.toml/,
+		);
+	});
+
+	it("reports detected unsupported ecosystems with a reason", async () => {
 		const docker = detectSetup(await loadDetectionInput(fixture("dockerfile")));
 		expect(docker.kind).toBe("unsupported");
 		expect(docker.reason).toMatch(

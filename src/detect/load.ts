@@ -4,6 +4,13 @@ import type { DetectionInput } from "./types.js";
 
 const IGNORED_DIRECTORIES = new Set(["node_modules", ".git"]);
 
+function findRootFile(paths: string[], name: string): string | null {
+	return (
+		paths.find((path) => !path.includes("/") && path.toLowerCase() === name) ??
+		null
+	);
+}
+
 export async function loadDetectionInput(
 	root: string,
 ): Promise<DetectionInput> {
@@ -20,5 +27,13 @@ export async function loadDetectionInput(
 	const packageJson = paths.includes("package.json")
 		? await readFile(packageJsonPath, "utf8").catch(() => null)
 		: null;
-	return { paths, packageJson };
+	const requirementsPath = findRootFile(paths, "requirements.txt");
+	const requirementsTxt = requirementsPath
+		? await readFile(join(root, requirementsPath), "utf8").catch(() => null)
+		: null;
+	const pyprojectPath = findRootFile(paths, "pyproject.toml");
+	const pyprojectToml = pyprojectPath
+		? await readFile(join(root, pyprojectPath), "utf8").catch(() => null)
+		: null;
+	return { paths, packageJson, requirementsTxt, pyprojectToml };
 }

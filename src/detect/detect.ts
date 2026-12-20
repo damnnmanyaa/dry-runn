@@ -16,11 +16,6 @@ export const STATIC_SITE_ENTRIES = ["index.html", "index.htm"];
 export const STATIC_SITE_ENTRY = STATIC_SITE_ENTRIES[0] as string;
 
 const ECOSYSTEM_MARKERS: { marker: RegExp; label: string }[] = [
-	{
-		marker:
-			/^(?:pyproject\.toml|requirements(?:-[a-z]+)?\.txt|setup\.py|Pipfile)$/i,
-		label: "Python",
-	},
 	{ marker: /^(?:pom\.xml|build\.gradle(?:\.kts)?|gradlew)$/i, label: "Java" },
 	{ marker: /^Dockerfile(?:\..+)?$/i, label: "Dockerfile-based" },
 	{ marker: /^go\.mod$/i, label: "Go" },
@@ -29,6 +24,11 @@ const ECOSYSTEM_MARKERS: { marker: RegExp; label: string }[] = [
 	{ marker: /^composer\.json$/i, label: "PHP" },
 	{ marker: /\.(?:csproj|sln)$/i, label: ".NET" },
 ];
+
+const PYTHON_UNSUPPORTED_MARKERS =
+	/^(?:setup\.py|Pipfile|requirements-[a-z]+\.txt)$/i;
+const PYTHON_NESTED_MARKERS =
+	/(?:^|\/)(?:requirements(?:-[a-z]+)?\.txt|pyproject\.toml|setup\.py|Pipfile)$/i;
 
 export function detectSetup(input: DetectionInput): SetupPlan {
 	const rootPaths = input.paths
@@ -39,6 +39,8 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 	if (hasPackageJson) {
 		return detectNodeProject(input, rootPaths);
 	}
+	const python = detectPythonProject(input, rootPaths);
+	if (python) return python;
 	const staticEntry = STATIC_SITE_ENTRIES.find((entry) =>
 		rootPaths.includes(entry),
 	);
@@ -86,10 +88,13 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 	}
 
 	const nested = workspacePackagesFrom(input.paths);
+	const nestedPython = nestedPythonManifests(input.paths);
 	const reason =
 		nested.length > 0
 			? `no package.json at the repository root; nested package manifests found at ${nested.slice(0, 5).join(", ")}; automatic setup is not supported for roots without a manifest`
-			: "no package.json and no index.html at the repository root";
+			: nestedPython.length > 0
+				? `no package.json or Python manifest at the repository root; nested Python manifests found at ${nestedPython.slice(0, 5).join(", ")}; automatic setup is not supported for roots without a manifest`
+				: "no package.json and no index.html at the repository root";
 	return {
 		kind: "unsupported",
 		packageManager: null,
@@ -100,6 +105,99 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 		workspaces: null,
 		workspacePackages: nested,
 	};
+}
+
+function detectPythonProject(
+	input: DetectionInput,
+	rootPaths: string[],
+): SetupPlan | null {
+	const requirements =
+		rootPaths.find((path) => path.toLowerCase() === "requirements.txt") ?? null;
+	const pyproject =
+		rootPaths.find((path) => path.toLowerCase() === "pyproject.toml") ?? null;
+	const unsupported = rootPaths.filter((path) =>
+		PYTHON_UNSUPPORTED_MARKERS.test(path),
+	);
+	const supported = requirements !== null || pyproject !== null;
+	if (!supported && unsupported.length === 0) return null;
+
+	const nestedPython = nestedPythonManifests(input.paths);
+	if (!supported) {
+		return {
+			kind: "unsupported",
+			packageManager: null,
+			commands: { install: null, build: null, run: null },
+			detectedFiles: unsupported,
+			notes: [],
+			reason: `Python project detected (${unsupported.join(", ")}); automatic setup supports requirements.txt and pyproject.toml only`,
+			workspaces: null,
+			workspacePackages: [],
+		};
+	}
+
+	const notes: string[] = [];
+	const detectedFiles = [requirements, pyproject, ...unsupported].filter(
+		(path): path is string => path !== null,
+	);
+
+	let install: string | null;
+	if (requirements) {
+		install = `python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r ${requirements}`;
+		if (pyproject) {
+			notes.push(
+				"both requirements.txt and pyproject.toml found; install uses requirements.txt",
+			);
+		}
+	} else {
+		const supportsInstall = /^\s*\[(?:project|build-system)\]/m.test(
+			input.pyprojectToml ?? "",
+		);
+		if (supportsInstall) {
+			install =
+				"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir .";
+		} else {
+			install = null;
+			notes.push(
+				"pyproject.toml has no [project] or [build-system]; no Python install command detected",
+			);
+		}
+	}
+
+	if (unsupported.length > 0) {
+		notes.push(
+			`unsupported Python manifest(s) alongside supported files: ${unsupported.join(", ")}`,
+		);
+	}
+	if (nestedPython.length > 0) {
+		const shown = nestedPython.slice(0, 5).join(", ");
+		const more =
+			nestedPython.length > 5 ? ` (+${nestedPython.length - 5} more)` : "";
+		notes.push(
+			`nested Python manifests detected: ${shown}${more}; setup runs from the repository root only`,
+		);
+	}
+	notes.push("no Python build step detected");
+	notes.push(
+		"no Python start command detected; runtime startup is not supported yet",
+	);
+
+	return {
+		kind: "python",
+		packageManager: null,
+		commands: { install, build: null, run: null },
+		detectedFiles,
+		notes,
+		reason: null,
+		workspaces: null,
+		workspacePackages: [],
+	};
+}
+
+function nestedPythonManifests(paths: string[]): string[] {
+	return paths
+		.map(normalizePath)
+		.filter((path) => path.includes("/") && PYTHON_NESTED_MARKERS.test(path))
+		.sort();
 }
 
 function detectNodeProject(
