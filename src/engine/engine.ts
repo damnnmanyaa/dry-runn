@@ -340,7 +340,9 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				"INSTALLING",
 				plan.kind === "static"
 					? "(static site: no install step)"
-					: "(no install step detected)",
+					: plan.kind === "python"
+						? "(no Python install step detected)"
+						: "(no install step detected)",
 				"SKIPPED",
 			);
 		}
@@ -368,7 +370,9 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				"BUILDING",
 				plan.kind === "static"
 					? "(static site: no build step)"
-					: "(no build script detected)",
+					: plan.kind === "python"
+						? "(no Python build step detected)"
+						: "(no build script detected)",
 				"SKIPPED",
 			);
 		}
@@ -383,11 +387,17 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				store,
 				id,
 				"RUNNING",
-				"(no start or dev script detected)",
+				plan.kind === "python"
+					? "(no Python start command detected)"
+					: "(no start or dev script detected)",
 				"NOT_SUPPORTED",
 			);
 			await finish("SUCCESS", {
-				summary: `${successSummary(plan)} No start or dev script was detected; no runtime step was attempted.`,
+				summary: `${successSummary(plan)} ${
+					plan.kind === "python"
+						? "No Python start command was detected; runtime startup is not supported yet."
+						: "No start or dev script was detected; no runtime step was attempted."
+				}`,
 				repository,
 				detectedCommands: detectedCommands(plan),
 			});
@@ -488,7 +498,38 @@ async function inspectRepository(
 		const file = await provider.exec(sandbox, "cat package.json");
 		if (file.exitCode === 0) packageJson = file.stdout;
 	}
-	return { paths, packageJson };
+	const requirements = await readRootFile(
+		provider,
+		sandbox,
+		paths,
+		"requirements.txt",
+	);
+	const pyproject = await readRootFile(
+		provider,
+		sandbox,
+		paths,
+		"pyproject.toml",
+	);
+	return {
+		paths,
+		packageJson,
+		requirementsTxt: requirements,
+		pyprojectToml: pyproject,
+	};
+}
+
+async function readRootFile(
+	provider: SandboxProvider,
+	sandbox: SandboxHandle,
+	paths: string[],
+	name: string,
+): Promise<string | null> {
+	const path = paths.find(
+		(candidate) => !candidate.includes("/") && candidate.toLowerCase() === name,
+	);
+	if (!path) return null;
+	const file = await provider.exec(sandbox, `cat ${path}`);
+	return file.exitCode === 0 ? file.stdout : null;
 }
 
 type PlannedStep = { phase: "INSTALLING" | "BUILDING"; command: string };
@@ -511,6 +552,11 @@ function detectedCommands(plan: SetupPlan): string[] {
 function successSummary(plan: SetupPlan): string {
 	if (plan.kind === "static") {
 		return "Static site detected; there was nothing to install or build.";
+	}
+	if (plan.kind === "python") {
+		return plan.commands.install
+			? "Python setup completed: dependencies were installed and no build step was detected."
+			: "Python project detected; no install or build step was detected.";
 	}
 	const ran = commandSteps(plan).map((step) => step.command);
 	return `Setup completed: ${ran.join(", ")}.`;

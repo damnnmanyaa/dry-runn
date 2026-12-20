@@ -61,6 +61,11 @@ async function result(base: string, id: string): Promise<JobReport> {
 
 const MB = 1024 * 1024;
 
+const PYTHON_INSTALL_REQUIREMENTS =
+	"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt";
+const PYTHON_INSTALL_PYPROJECT =
+	"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir .";
+
 const npmRepo: FakeRepoOptions = {
 	files: {
 		"package.json": JSON.stringify({
@@ -629,6 +634,183 @@ describe("API", () => {
 			outcome: "SKIPPED",
 			exitCode: null,
 		});
+	});
+
+	it("installs a Python requirements project and skips build and runtime", async () => {
+		const { base, provider } = await startTestApp({
+			files: {
+				"requirements.txt": "flask\n",
+				"pyproject.toml": '[project]\nname = "demo"\n',
+			},
+			peakMemoryBytes: 150 * MB,
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.repository.projectType).toBe("python");
+		expect(report.detectedCommands).toEqual([PYTHON_INSTALL_REQUIREMENTS]);
+		expect(report.executedCommands).toEqual([
+			{
+				phase: "CLONING",
+				command: "git clone --depth 1 <repo>",
+				outcome: "SUCCESS",
+				exitCode: 0,
+			},
+			{
+				phase: "INSTALLING",
+				command: PYTHON_INSTALL_REQUIREMENTS,
+				outcome: "SUCCESS",
+				exitCode: 0,
+			},
+			{
+				phase: "BUILDING",
+				command: "(no Python build step detected)",
+				outcome: "SKIPPED",
+				exitCode: null,
+			},
+			{
+				phase: "RUNNING",
+				command: "(no Python start command detected)",
+				outcome: "NOT_SUPPORTED",
+				exitCode: null,
+			},
+		]);
+		expect(report.summary).toContain("Python setup completed");
+		expect(report.summary).toContain("No Python start command was detected");
+		expect(report.logs).toContain("detection: no Python build step detected");
+		expect(report.setupRam?.measuredPeak).toMatchObject({
+			value: 150,
+			kind: "measured",
+			method: "sampling_1s",
+		});
+		expect(report.setupRam?.phases.map((phase) => phase.phase)).toEqual([
+			"INSTALLING",
+		]);
+		expect(provider.execCalls).toContain("cat requirements.txt");
+		expect(provider.execCalls).toContain("cat pyproject.toml");
+		expect(provider.execCalls.some((call) => call.includes("npm"))).toBe(false);
+	});
+
+	it("installs a pyproject.toml Python project", async () => {
+		const { base } = await startTestApp({
+			files: {
+				"pyproject.toml": '[project]\nname = "demo"\n',
+			},
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.detectedCommands).toEqual([PYTHON_INSTALL_PYPROJECT]);
+		expect(report.executedCommands[1]).toEqual({
+			phase: "INSTALLING",
+			command: PYTHON_INSTALL_PYPROJECT,
+			outcome: "SUCCESS",
+			exitCode: 0,
+		});
+	});
+
+	it("records a tool-only pyproject.toml as skipped install and build", async () => {
+		const { base, provider } = await startTestApp({
+			files: { "pyproject.toml": "[tool.ruff]\nline-length = 88\n" },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.detectedCommands).toEqual([]);
+		expect(
+			report.executedCommands.map((step) => [
+				step.phase,
+				step.command,
+				step.outcome,
+			]),
+		).toEqual([
+			["CLONING", "git clone --depth 1 <repo>", "SUCCESS"],
+			["INSTALLING", "(no Python install step detected)", "SKIPPED"],
+			["BUILDING", "(no Python build step detected)", "SKIPPED"],
+			["RUNNING", "(no Python start command detected)", "NOT_SUPPORTED"],
+		]);
+		expect(report.summary).toBe(
+			"Python project detected; no install or build step was detected. No Python start command was detected; runtime startup is not supported yet.",
+		);
+		expect(
+			provider.execCalls.some((call) => call.includes("pip install")),
+		).toBe(false);
+	});
+
+	it("does not attempt build or runtime when Python install fails", async () => {
+		const { base, provider } = await startTestApp({
+			files: { "requirements.txt": "flask\n" },
+			exitCodes: { "python3 -m venv": 1 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("FAILED");
+		const report = await result(base, started.id);
+		expect(report.summary).toBe(
+			`Dependency installation failed: \`${PYTHON_INSTALL_REQUIREMENTS}\` exited 1. Build was not attempted.`,
+		);
+		expect(report.executedCommands.map((step) => step.phase)).toEqual([
+			"CLONING",
+			"INSTALLING",
+		]);
+		expect(report.executedCommands.at(-1)).toMatchObject({
+			outcome: "FAILED",
+			exitCode: 1,
+		});
+		expect(provider.execCalls).not.toContain("(no Python build step detected)");
+	});
+
+	it("maps a Python install timeout to TIMED_OUT with its command and timeout", async () => {
+		const { base, provider } = await startTestApp({
+			files: { "requirements.txt": "flask\n" },
+			exitCodes: { "python3 -m venv": 124 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("TIMED_OUT");
+		const report = await result(base, started.id);
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "INSTALLING",
+			command: PYTHON_INSTALL_REQUIREMENTS,
+			outcome: "TIMED_OUT",
+			exitCode: 124,
+		});
+		expect(report.summary).toBe(
+			`Dependency installation timed out after ${STEP_TIMEOUT_MS.INSTALLING} ms: \`${PYTHON_INSTALL_REQUIREMENTS}\`. Build was not attempted.`,
+		);
+		expect(
+			provider.execOptions.find((option) =>
+				option.command.startsWith(PYTHON_INSTALL_REQUIREMENTS),
+			)?.timeoutMs,
+		).toBe(STEP_TIMEOUT_MS.INSTALLING);
+	});
+
+	it("reports unsupported Python manifests without executing them", async () => {
+		const { base, provider } = await startTestApp({
+			files: { "setup.py": "print('hi')\n" },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.summary).toContain(
+			"Python project detected (setup.py); automatic setup supports requirements.txt and pyproject.toml only",
+		);
+		expect(report.detectedCommands).toEqual([]);
+		expect(
+			report.executedCommands.map((step) => [step.phase, step.outcome]),
+		).toEqual([
+			["CLONING", "SUCCESS"],
+			["INSTALLING", "NOT_SUPPORTED"],
+			["BUILDING", "NOT_SUPPORTED"],
+			["RUNNING", "NOT_SUPPORTED"],
+		]);
+		expect(provider.execCalls.some((call) => call.includes("python"))).toBe(
+			false,
+		);
 	});
 
 	it("reports system status with sandbox availability", async () => {

@@ -84,10 +84,11 @@ export class FakeSandboxProvider implements SandboxProvider {
 			return ok("abc1234def\nmain\n");
 		if (command.includes("find . -type f"))
 			return ok(`${Object.keys(files).join("\n")}\n`);
-		if (command === "cat package.json") {
-			const content = files["package.json"];
+		if (command.startsWith("cat ")) {
+			const file = command.slice("cat ".length);
+			const content = files[file];
 			return content === undefined
-				? { exitCode: 1, stdout: "", stderr: "no package.json", durationMs: 1 }
+				? { exitCode: 1, stdout: "", stderr: `no ${file}`, durationMs: 1 }
 				: ok(content);
 		}
 		return ok("done\n");

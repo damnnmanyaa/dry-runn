@@ -67,6 +67,69 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 		}
 	}, 60_000);
 
+	it("runs the Python install command in the sandbox image", async () => {
+		const provider = new DockerSandboxProvider();
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			await provider.exec(
+				sandbox,
+				'printf "# no dependencies\\n" > requirements.txt',
+			);
+			const setup = await provider.exec(
+				sandbox,
+				"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt",
+			);
+			expect(setup.exitCode).toBe(0);
+			const version = await provider.exec(
+				sandbox,
+				".venv/bin/python --version",
+			);
+			expect(version.exitCode).toBe(0);
+			expect(version.stdout).toMatch(/^Python 3\./);
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("installs a real Python repository and records skipped build and runtime", async () => {
+		const engine = createAnalysisEngine({
+			store: new InMemoryJobStore(),
+			provider: new DockerSandboxProvider(),
+		});
+		const job = engine.startJob("https://github.com/pallets/click");
+		for (let attempt = 0; attempt < 1200; attempt += 1) {
+			const current = engine.getJob(job.id);
+			if (current.lifecycle === "DONE") {
+				expect(current.outcome).toBe("SUCCESS");
+				const report = current.report;
+				expect(report?.repository.projectType).toBe("python");
+				expect(
+					report?.executedCommands.map((step) => [step.phase, step.outcome]),
+				).toEqual([
+					["CLONING", "SUCCESS"],
+					["INSTALLING", "SUCCESS"],
+					["BUILDING", "SKIPPED"],
+					["RUNNING", "NOT_SUPPORTED"],
+				]);
+				expect(report?.executedCommands[2]?.command).toBe(
+					"(no Python build step detected)",
+				);
+				expect(report?.executedCommands[3]?.command).toBe(
+					"(no Python start command detected)",
+				);
+				expect(report?.setupRam?.measuredPeak.method).toBe(
+					"cgroup_v2_memory_peak",
+				);
+				expect(report?.setupRam?.phases[0]?.phase).toBe("INSTALLING");
+				return;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 200));
+		}
+		throw new Error("job did not finish");
+	}, 240_000);
+
 	it("runs setup validation against a real repository", async () => {
 		const engine = createAnalysisEngine({
 			store: new InMemoryJobStore(),

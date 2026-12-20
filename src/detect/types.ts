@@ -1,5 +1,5 @@
 export type PackageManager = "npm" | "yarn" | "pnpm";
-export type ProjectKind = "node" | "static" | "unsupported";
+export type ProjectKind = "node" | "python" | "static" | "unsupported";
 
 export type PackageManagerBasis =
 	| "lockfile"
@@ -21,6 +21,8 @@ export interface SetupCommands {
 export interface DetectionInput {
 	paths: string[];
 	packageJson: string | null;
+	requirementsTxt?: string | null;
+	pyprojectToml?: string | null;
 }
 
 export interface WorkspaceInfo {

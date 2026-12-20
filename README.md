@@ -19,7 +19,8 @@ This project is in its first phase. It runs the selected repository in a local D
 | Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
 | HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
 | Website | Working against the API |
-| Repository detection | Working for npm, Yarn, pnpm and static sites |
+| Repository detection | Working for npm, Yarn, pnpm, static sites and Python |
+| Python repositories | Setup only: installs from `requirements.txt` or `pyproject.toml` in a `.venv` inside the sandbox. No Python build step is attempted, and Python runtime/preview is not supported yet |
 | Setup RAM estimate | Working from the measured container peak; measured peak and local estimate are reported separately. The margin is not calibrated against local machines yet — see [RAM estimation methodology](docs/ram-methodology.md) |
 | Runtime RAM | Not built |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
@@ -43,7 +44,7 @@ npm run sandbox:image
 npm run dev
 ```
 
-`npm run sandbox:image` builds the `node:24-slim` image with git that each job runs in. Rebuild it when the Dockerfile changes.
+`npm run sandbox:image` builds the `node:24-slim` image with git and Python 3 (with venv and pip) that each job runs in. Rebuild it when the Dockerfile changes — for example after pulling the Python support change, the image must be rebuilt before Python repositories can be set up.
 
 Open http://localhost:3000, enter a public GitHub repository URL and press **Preview repo**. The page starts a job, shows its progress and then shows a result marked as a stub.
 

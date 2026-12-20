@@ -98,8 +98,10 @@ Both interfaces consume the same values; neither may invent new ones:
 **Command outcomes (F4.2):** every entry in `executedCommands` is `{ phase, command, outcome, exitCode }`. `outcome` is one of `SUCCESS, FAILED, SKIPPED, TIMED_OUT, NOT_SUPPORTED` (spec §6.2). The previous `status` field (`succeeded`/`failed`/`skipped`) was migrated in F4.2; see §7 for the migration note.
 
 - `SUCCESS` / `FAILED` / `TIMED_OUT`: the phase's command ran; `exitCode` is the command exit code (124 maps to `TIMED_OUT`).
-- `SKIPPED`: the phase applies but no command exists for this project, for example `(no build script detected)` or a static site with no install/build step. `exitCode` is `null`.
-- `NOT_SUPPORTED`: the phase cannot run for this project, for example `(no start or dev script detected)` or `(not supported for this project)` on an unsupported repository. `exitCode` is `null`.
+- `SKIPPED`: the phase applies but no command exists for this project, for example `(no build script detected)`, `(no Python build step detected)`, or a static site with no install/build step. `exitCode` is `null`.
+- `NOT_SUPPORTED`: the phase cannot run for this project, for example `(no start or dev script detected)`, `(no Python start command detected)`, or `(not supported for this project)` on an unsupported repository. `exitCode` is `null`.
+
+**Supported project types (F4.6):** `repository.projectType` is `"node"`, `"python"`, `"static"`, or `null` when unsupported. Python setup installs from `requirements.txt` (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`) or, when only `pyproject.toml` with `[project]`/`[build-system]` is present, from the project itself in `.venv`. Python records `BUILDING` as `SKIPPED` (`(no Python build step detected)`) and `RUNNING` as `NOT_SUPPORTED` (`(no Python start command detected)`); Python runtime and preview are not supported yet. `setup.py`, `Pipfile` and `requirements-*.txt` alone remain unsupported with an explicit reason. Detection precedence is `package.json` > supported Python manifest > static index > unsupported markers.
 - Non-executed entries carry a descriptive label in `command` and `exitCode: null`.
 
 Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/build exit 124 → `TIMED_OUT`; exit 137 → job `LIMIT_REACHED` (the command row itself is `FAILED`); a preview that fails to start after setup → `PARTIAL`; unsupported detection → `PARTIAL`; `SKIPPED` and `NOT_SUPPORTED` never fail the job.
@@ -240,6 +242,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Command outcome model (`outcome` on `executedCommands`, SKIPPED / NOT_SUPPORTED phases, preview failure → `PARTIAL`) | F4.2 (implemented) | Migration from `status: succeeded/failed/skipped`; documented in §1.5 and `docs/report-schema.md` |
 | Install/build validation (per-step timeouts, install-gated build, failure summaries, bounded output, root-only workspace commands) | F4.3 (implemented) | `STEP_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_BYTES`, 40-line/500-char log tail; documented in §1.5 |
 | Setup RAM measurement model (`setupRam.measuredPeak` / `localEstimate` / `phases`, recorded method, limit-hit flags) | F4.4 (implemented) | Migrated from single `setupRam` estimate shown in §1.4; documented in §1.5 and `docs/report-schema.md` |
+| Python ecosystem setup support (`projectType: "python"`, venv install, SKIPPED build, NOT_SUPPORTED runtime) | F4.6 (implemented) | Setup-only; runtime/preview and other ecosystems remain unsupported; documented in §1.5 |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |
