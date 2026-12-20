@@ -9,6 +9,7 @@ import {
 } from "../../src/engine/engine.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
+import { STATIC_SERVE_COMMAND } from "../../src/sandbox/static-server.js";
 import {
 	type FakeRepoOptions,
 	FakeSandboxProvider,
@@ -493,6 +494,11 @@ describe("API", () => {
 		expect(report.executedCommands[2]).toMatchObject({
 			command: "(static site: no build step)",
 			exitCode: null,
+		});
+		expect(report.executedCommands[3]).toMatchObject({
+			phase: "RUNNING",
+			command: STATIC_SERVE_COMMAND,
+			outcome: "FAILED",
 		});
 	});
 

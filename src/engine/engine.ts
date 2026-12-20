@@ -5,7 +5,6 @@ import {
 	openPreview,
 	PREVIEW_LIFETIME_MINUTES,
 	type PreviewOptions,
-	STATIC_SERVE_COMMAND,
 	schedulePreviewExpiry,
 } from "../jobs/preview.js";
 import {
@@ -379,8 +378,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 
 		freezeSetup();
 		store.update(id, { lifecycle: "RUNNING" });
-		const previewCommand =
-			plan.kind === "static" ? STATIC_SERVE_COMMAND : plan.commands.run;
+		const previewCommand = plan.runtime.command;
 		if (!previewCommand) {
 			recordNonExecuted(
 				steps,
