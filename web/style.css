@@ -370,7 +370,8 @@ section {
 	font-weight: var(--weight-bold);
 }
 
-#live-logs {
+#live-logs,
+#exec-runtime-logs {
 	max-height: 18rem;
 	overflow-y: auto;
 }

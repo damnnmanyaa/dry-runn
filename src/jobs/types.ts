@@ -61,12 +61,38 @@ export interface SetupRamReport {
 	phases: RamPhaseValue[];
 }
 
+export interface RuntimeAccessibility {
+	status: "accessible" | "not_accessible" | "not_exposed" | "not_attempted";
+	port: number | null;
+	reason: string | null;
+	url: string | null;
+}
+
+export interface RuntimeCleanup {
+	stopped: boolean;
+	destroyed: boolean;
+	reason: string | null;
+}
+
+export interface RuntimeReport {
+	command: string | null;
+	startup: CommandOutcome;
+	reason: string | null;
+	durationMs: number | null;
+	logs: string[];
+	accessibility?: RuntimeAccessibility | null;
+	ram?: RamValue | null;
+	cpu?: RamValue | null;
+	cleanup?: RuntimeCleanup | null;
+}
+
 export interface JobReport {
 	repository: RepositoryInfo;
 	description: RepositoryDescription | null;
 	detectedCommands: string[];
 	executedCommands: CommandStep[];
 	setupRam: SetupRamReport | null;
+	runtime: RuntimeReport | null;
 	runtimeRam: RamEstimate | null;
 	preview: PreviewInfo | null;
 	summary: string;

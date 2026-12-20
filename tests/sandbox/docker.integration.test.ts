@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createAnalysisEngine } from "../../src/engine/engine.js";
+import { startRuntimeApplication } from "../../src/jobs/preview.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
@@ -62,6 +63,77 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			expect(result.stderr).toContain(
 				`output truncated at ${MAX_COMMAND_OUTPUT_BYTES} bytes`,
 			);
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("starts a real server, captures runtime logs and exposes a preview", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const server =
+				"console.log('runtime-ready'); require('http').createServer((q, s) => s.end('ok')).listen(3000)";
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify(server)}`,
+				{ readyTimeoutMs: 15_000 },
+			);
+			expect(result.startup).toBe("SUCCESS");
+			expect(result.reason).toBeNull();
+			expect(result.exitCode).toBeNull();
+			expect(result.logs).toContain("runtime-ready");
+			expect(result.durationMs).toBeGreaterThanOrEqual(0);
+			expect(result.preview).not.toBeNull();
+			const response = await fetch(result.preview?.url ?? "");
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe("ok");
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("reports a real runtime startup failure with exit code and logs", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify("console.error('startup boom'); process.exit(3)")}`,
+				{ readyTimeoutMs: 5_000 },
+			);
+			expect(result.startup).toBe("FAILED");
+			expect(result.preview).toBeNull();
+			expect(result.exitCode).toBe(3);
+			expect(result.reason).toContain("exited with code 3");
+			expect(result.logs).toContain("startup boom");
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("reports a real runtime timeout when no port becomes ready", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify("setTimeout(() => {}, 10000)")}`,
+				{ readyTimeoutMs: 800 },
+			);
+			expect(result.startup).toBe("TIMED_OUT");
+			expect(result.preview).toBeNull();
+			expect(result.reason).toContain("within 800 ms");
+			expect(result.logs).toEqual([]);
 		} finally {
 			await provider.destroy(sandbox);
 		}

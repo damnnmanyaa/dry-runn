@@ -1,11 +1,12 @@
 import { detectSetup } from "../detect/detect.js";
 import type { DetectionInput, SetupPlan } from "../detect/types.js";
 import type { CommandOutcome, JobOutcome } from "../jobs/lifecycle.js";
+import { boundedLogTail } from "../jobs/logs.js";
 import {
-	openPreview,
 	PREVIEW_LIFETIME_MINUTES,
 	type PreviewOptions,
 	schedulePreviewExpiry,
+	startRuntimeApplication,
 } from "../jobs/preview.js";
 import {
 	analyzeSetupRam,
@@ -14,7 +15,13 @@ import {
 	SETUP_RAM,
 } from "../jobs/ram.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
-import type { CommandStep, Job, JobId, JobReport } from "../jobs/types.js";
+import type {
+	CommandStep,
+	Job,
+	JobId,
+	JobReport,
+	RuntimeReport,
+} from "../jobs/types.js";
 import type {
 	ExecResult,
 	MemoryMeasurementMethod,
@@ -37,8 +44,6 @@ export const STEP_TIMEOUT_MS = {
 } as const;
 
 const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
-const LOG_TAIL_LINES = 40;
-const MAX_LOG_LINE_CHARS = 500;
 const TIMEOUT_EXIT_CODE = 124;
 const OOM_EXIT_CODE = 137;
 
@@ -390,6 +395,17 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 					: "(no start or dev script detected)",
 				"NOT_SUPPORTED",
 			);
+			const runtime: RuntimeReport = {
+				command: null,
+				startup: "NOT_SUPPORTED",
+				reason:
+					plan.runtime.reason ??
+					(plan.kind === "python"
+						? "Python start commands are not detected yet"
+						: "no start or dev script in package.json"),
+				durationMs: null,
+				logs: [],
+			};
 			await finish("SUCCESS", {
 				summary: `${successSummary(plan)} ${
 					plan.kind === "python"
@@ -398,30 +414,39 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				}`,
 				repository,
 				detectedCommands: detectedCommands(plan),
+				runtime,
 			});
 			return;
 		}
 
-		const preview = await openPreview(
+		const result = await startRuntimeApplication(
 			provider,
 			sandbox,
 			previewCommand,
 			services.preview,
 		);
-		if (preview) {
-			steps.push({
-				phase: "RUNNING",
-				command: previewCommand,
-				outcome: "SUCCESS",
-				exitCode: null,
-			});
+		const runtime: RuntimeReport = {
+			command: previewCommand,
+			startup: result.startup,
+			reason: result.reason,
+			durationMs: result.durationMs,
+			logs: result.logs,
+		};
+		steps.push({
+			phase: "RUNNING",
+			command: previewCommand,
+			outcome: result.startup,
+			exitCode: result.exitCode,
+		});
+		if (result.preview) {
 			const handle = sandbox;
 			sandbox = undefined;
 			await finish("SUCCESS", {
-				summary: `${successSummary(plan)} Preview available at ${preview.url}.`,
+				summary: `${successSummary(plan)} Preview available at ${result.preview.url}.`,
 				repository,
 				detectedCommands: detectedCommands(plan),
-				preview,
+				preview: result.preview,
+				runtime,
 			});
 			schedulePreviewExpiry(
 				store,
@@ -431,17 +456,13 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				services.preview?.lifetimeMs ?? PREVIEW_LIFETIME_MINUTES * 60_000,
 			);
 		} else {
-			steps.push({
-				phase: "RUNNING",
-				command: previewCommand,
-				outcome: "FAILED",
-				exitCode: null,
-			});
-			store.appendLog(id, "preview did not start in time");
+			const reason = result.reason ?? "runtime startup failed";
+			store.appendLog(id, `runtime startup ${result.startup}: ${reason}`);
 			await finish("PARTIAL", {
-				summary: `${successSummary(plan)} The preview did not start in time.`,
+				summary: `${successSummary(plan)} The preview did not start: ${reason}.`,
 				repository,
 				detectedCommands: detectedCommands(plan),
+				runtime,
 			});
 		}
 	} catch (error) {
@@ -616,16 +637,7 @@ function recordNonExecuted(
 }
 
 function logTail(store: InMemoryJobStore, id: JobId, output: string): void {
-	const lines = output.split("\n").map((line) => line.trimEnd());
-	while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-	for (const line of lines.slice(-LOG_TAIL_LINES)) {
-		store.appendLog(
-			id,
-			line.length > MAX_LOG_LINE_CHARS
-				? `${line.slice(0, MAX_LOG_LINE_CHARS)}… [truncated]`
-				: line,
-		);
-	}
+	for (const line of boundedLogTail(output)) store.appendLog(id, line);
 }
 
 function emptyReport(repoUrl: string): JobReport {
@@ -640,6 +652,7 @@ function emptyReport(repoUrl: string): JobReport {
 		detectedCommands: [],
 		executedCommands: [],
 		setupRam: null,
+		runtime: null,
 		runtimeRam: null,
 		preview: null,
 		summary: "The job has not finished.",

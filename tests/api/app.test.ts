@@ -174,7 +174,7 @@ describe("API", () => {
 			{
 				phase: "RUNNING",
 				command: "npm start",
-				outcome: "FAILED",
+				outcome: "TIMED_OUT",
 				exitCode: null,
 			},
 		]);
@@ -311,11 +311,14 @@ describe("API", () => {
 		expect((await result(base, started.id)).setupRam).toBeNull();
 	});
 
-	it("returns a preview URL with an expiry when the app starts", async () => {
-		const { base } = await startTestApp(npmRepo, {
-			probe: async () => true,
-			lifetimeMs: 60_000,
-		});
+	it("returns a preview URL and runtime logs when the app starts", async () => {
+		const { base, provider } = await startTestApp(
+			{
+				...npmRepo,
+				runtimeLogs: "runtime-ready\nlistening on 3000\n",
+			},
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
 		expect(done.outcome).toBe("SUCCESS");
@@ -329,6 +332,17 @@ describe("API", () => {
 			outcome: "SUCCESS",
 			exitCode: null,
 		});
+		expect(report.runtime).toEqual({
+			command: "npm start",
+			startup: "SUCCESS",
+			reason: null,
+			durationMs: expect.any(Number),
+			logs: ["runtime-ready", "listening on 3000"],
+		});
+		expect(report.logs).not.toContain("runtime-ready");
+		expect(provider.execCalls.some((call) => call.includes(".run.log"))).toBe(
+			true,
+		);
 	});
 
 	it("expires the preview and destroys its sandbox", async () => {
@@ -345,19 +359,89 @@ describe("API", () => {
 		).json()) as Job;
 		expect(job.lifecycle).toBe("EXPIRED");
 		expect(job.report?.preview).toBeNull();
+		expect(job.report?.runtime?.startup).toBe("SUCCESS");
+		expect(job.report?.runtime?.durationMs).toEqual(expect.any(Number));
 		expect(provider.liveCount()).toBe(0);
 	});
 
-	it("says so when the preview does not start", async () => {
-		const { base } = await startTestApp(npmRepo, {
-			probe: async () => false,
-			readyTimeoutMs: 20,
-		});
+	it("records a runtime timeout and why when the preview does not start", async () => {
+		const { base } = await startTestApp(
+			{ ...npmRepo, runtimeLogs: "still starting\n" },
+			{ probe: async () => false, readyTimeoutMs: 20 },
+		);
 		const started = await submit(base);
-		await waitForDone(base, started.id);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
 		const report = await result(base, started.id);
 		expect(report.preview).toBeNull();
 		expect(report.summary).toContain("preview did not start");
+		expect(report.runtime).toEqual({
+			command: "npm start",
+			startup: "TIMED_OUT",
+			reason: "application did not become ready within 20 ms",
+			durationMs: expect.any(Number),
+			logs: ["still starting"],
+		});
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "RUNNING",
+			command: "npm start",
+			outcome: "TIMED_OUT",
+			exitCode: null,
+		});
+	});
+
+	it("records a startup failure when the runtime process exits before ready", async () => {
+		const { base, provider } = await startTestApp(
+			{
+				...npmRepo,
+				runtimeExitCode: 7,
+				runtimeLogs: "startup boom\nlast line\n",
+			},
+			{ probe: async () => false, readyTimeoutMs: 1_000 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.preview).toBeNull();
+		expect(report.runtime).toEqual({
+			command: "npm start",
+			startup: "FAILED",
+			reason: "application process exited with code 7 before becoming ready",
+			durationMs: expect.any(Number),
+			logs: ["startup boom", "last line"],
+		});
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "RUNNING",
+			command: "npm start",
+			outcome: "FAILED",
+			exitCode: 7,
+		});
+		expect(report.summary).toContain(
+			"The preview did not start: application process exited with code 7 before becoming ready.",
+		);
+		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("bounds runtime logs separately from setup logs", async () => {
+		const large = Array.from({ length: 300 }, (_, index) =>
+			index === 299 ? "runtime-last" : `runtime-${index}-${"y".repeat(700)}`,
+		).join("\n");
+		const { base } = await startTestApp(
+			{ ...npmRepo, runtimeLogs: large },
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const report = await result(base, started.id);
+		expect(report.runtime?.logs.length).toBeLessThanOrEqual(40);
+		expect(report.runtime?.logs).toContain("runtime-last");
+		expect(
+			report.runtime?.logs.some((line) => line.endsWith("… [truncated]")),
+		).toBe(true);
+		expect(report.runtime?.logs.every((line) => line.length <= 520)).toBe(true);
+		expect(report.logs).not.toContain("runtime-last");
+		expect(report.logs.join("\n")).not.toContain("runtime-299");
 	});
 
 	it("reports a failed install with a partial report and no leftover sandbox", async () => {
@@ -390,6 +474,10 @@ describe("API", () => {
 		expect(
 			provider.execCalls.some((call) => call.startsWith("npm start")),
 		).toBe(false);
+		expect(provider.execCalls.some((call) => call.includes(".run.log"))).toBe(
+			false,
+		);
+		expect(report.runtime).toBeNull();
 		expect(provider.liveCount()).toBe(0);
 	});
 
@@ -485,7 +573,7 @@ describe("API", () => {
 			["CLONING", "SUCCESS"],
 			["INSTALLING", "SKIPPED"],
 			["BUILDING", "SKIPPED"],
-			["RUNNING", "FAILED"],
+			["RUNNING", "TIMED_OUT"],
 		]);
 		expect(report.executedCommands[1]).toMatchObject({
 			command: "(static site: no install step)",
@@ -498,7 +586,7 @@ describe("API", () => {
 		expect(report.executedCommands[3]).toMatchObject({
 			phase: "RUNNING",
 			command: STATIC_SERVE_COMMAND,
-			outcome: "FAILED",
+			outcome: "TIMED_OUT",
 		});
 	});
 
@@ -519,6 +607,13 @@ describe("API", () => {
 			command: "(no start or dev script detected)",
 			outcome: "NOT_SUPPORTED",
 			exitCode: null,
+		});
+		expect(report.runtime).toEqual({
+			command: null,
+			startup: "NOT_SUPPORTED",
+			reason: "no start or dev script in package.json",
+			durationMs: null,
+			logs: [],
 		});
 	});
 
@@ -556,7 +651,7 @@ describe("API", () => {
 			{
 				phase: "RUNNING",
 				command: "npm start",
-				outcome: "FAILED",
+				outcome: "TIMED_OUT",
 				exitCode: null,
 			},
 		]);
@@ -684,6 +779,13 @@ describe("API", () => {
 		]);
 		expect(report.summary).toContain("Python setup completed");
 		expect(report.summary).toContain("No Python start command was detected");
+		expect(report.runtime).toEqual({
+			command: null,
+			startup: "NOT_SUPPORTED",
+			reason: "Python start commands are not detected yet",
+			durationMs: null,
+			logs: [],
+		});
 		expect(report.logs).toContain("detection: no Python build step detected");
 		expect(report.setupRam?.measuredPeak).toMatchObject({
 			value: 150,
