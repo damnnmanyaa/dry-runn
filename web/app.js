@@ -262,6 +262,8 @@ function resetExecution() {
 	document.querySelector("#exec-errors").replaceChildren();
 	document.querySelector("#exec-ram").textContent = "(not measured yet)";
 	document.querySelector("#exec-runtime").textContent = "(not attempted yet)";
+	document.querySelector("#exec-accessibility").textContent =
+		"(not attempted yet)";
 	document.querySelector("#exec-runtime-logs").textContent = "";
 }
 
@@ -323,6 +325,8 @@ function renderExecution(report) {
 	document.querySelector("#exec-runtime").textContent = formatRuntimeStartup(
 		report?.runtime,
 	);
+	document.querySelector("#exec-accessibility").textContent =
+		formatAccessibility(report?.runtime);
 	document.querySelector("#exec-runtime-logs").textContent =
 		report?.runtime?.logs?.join("\n") ?? "";
 }
@@ -450,6 +454,7 @@ function viewFromJobReport(report, job) {
 					type: "definitionList",
 					items: [
 						["Runtime startup", formatRuntimeStartup(report.runtime)],
+						["Accessibility", formatAccessibility(report.runtime)],
 						["Runtime command", report.runtime?.command ?? "—"],
 					],
 				},
@@ -1132,6 +1137,21 @@ function formatRuntimeStartup(runtime) {
 			: ` (${runtime.durationMs} ms)`;
 	const reason = runtime.reason ? ` — ${runtime.reason}` : "";
 	return `${normalizeOutcome(runtime.startup)}${duration}${reason}`;
+}
+
+function formatAccessibility(runtime) {
+	const accessibility = runtime?.accessibility;
+	if (!accessibility) return `${UNAVAILABLE}: not attempted`;
+	const status = String(accessibility.status ?? "not_attempted")
+		.toUpperCase()
+		.replace(/_/g, " ");
+	const port =
+		accessibility.port === null || accessibility.port === undefined
+			? ""
+			: ` (port ${accessibility.port})`;
+	const reason = accessibility.reason ? ` — ${accessibility.reason}` : "";
+	const url = accessibility.url ? ` · ${accessibility.url}` : "";
+	return `${status}${port}${reason}${url}`;
 }
 
 function formatMeasuredPeak(ram) {

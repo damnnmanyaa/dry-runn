@@ -62,6 +62,21 @@ async function result(base: string, id: string): Promise<JobReport> {
 
 const MB = 1024 * 1024;
 
+const PROC_HEADER =
+	"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+function procNet(...ports: number[]): string {
+	return (
+		PROC_HEADER +
+		ports
+			.map((port, index) => {
+				const hex = port.toString(16).toUpperCase().padStart(4, "0");
+				return `${String(index).padStart(2)}: 00000000:${hex} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 ${1000 + index} 1 0000000000000000 100 0 0 10 0\n`;
+			})
+			.join("")
+	);
+}
+
 const PYTHON_INSTALL_REQUIREMENTS =
 	"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt";
 const PYTHON_INSTALL_PYPROJECT =
@@ -338,6 +353,13 @@ describe("API", () => {
 			reason: null,
 			durationMs: expect.any(Number),
 			logs: ["runtime-ready", "listening on 3000"],
+			accessibility: {
+				port: 3000,
+				status: "accessible",
+				reason:
+					"listening port detection unavailable: /proc/net/tcp could not be read",
+				url: "http://127.0.0.1:3000",
+			},
 		});
 		expect(report.logs).not.toContain("runtime-ready");
 		expect(provider.execCalls.some((call) => call.includes(".run.log"))).toBe(
@@ -381,6 +403,13 @@ describe("API", () => {
 			reason: "application did not become ready within 20 ms",
 			durationMs: expect.any(Number),
 			logs: ["still starting"],
+			accessibility: {
+				port: null,
+				status: "not_attempted",
+				reason:
+					"listening port detection unavailable: /proc/net/tcp could not be read; no configured preview port responded within 20 ms",
+				url: null,
+			},
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -410,6 +439,13 @@ describe("API", () => {
 			reason: "application process exited with code 7 before becoming ready",
 			durationMs: expect.any(Number),
 			logs: ["startup boom", "last line"],
+			accessibility: {
+				port: null,
+				status: "not_attempted",
+				reason:
+					"application process exited with code 7 before accessibility could be checked",
+				url: null,
+			},
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -614,6 +650,12 @@ describe("API", () => {
 			reason: "no start or dev script in package.json",
 			durationMs: null,
 			logs: [],
+			accessibility: {
+				port: null,
+				status: "not_attempted",
+				reason: "no runtime was started",
+				url: null,
+			},
 		});
 	});
 
@@ -785,6 +827,12 @@ describe("API", () => {
 			reason: "Python start commands are not detected yet",
 			durationMs: null,
 			logs: [],
+			accessibility: {
+				port: null,
+				status: "not_attempted",
+				reason: "no runtime was started",
+				url: null,
+			},
 		});
 		expect(report.logs).toContain("detection: no Python build step detected");
 		expect(report.setupRam?.measuredPeak).toMatchObject({
@@ -846,6 +894,117 @@ describe("API", () => {
 		expect(
 			provider.execCalls.some((call) => call.includes("pip install")),
 		).toBe(false);
+	});
+
+	it("discovers a listening port on a non-default preview port", async () => {
+		const { base, provider } = await startTestApp(
+			{ ...npmRepo, procNetTcp: procNet(4173) },
+			{
+				probe: async (url: string) => url.endsWith(":4173"),
+				readyTimeoutMs: 1_000,
+			},
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.preview?.url).toBe("http://127.0.0.1:4173");
+		expect(report.summary).toContain("Preview available");
+		expect(report.runtime).toEqual({
+			command: "npm start",
+			startup: "SUCCESS",
+			reason: null,
+			durationMs: expect.any(Number),
+			logs: [],
+			accessibility: {
+				port: 4173,
+				status: "accessible",
+				reason: null,
+				url: "http://127.0.0.1:4173",
+			},
+		});
+		expect(provider.exposeCalls).toEqual([4173]);
+		expect(provider.execCalls).toContain("cat /proc/net/tcp");
+	});
+
+	it("reports a listening port outside the published list as not exposed", async () => {
+		const { base, provider } = await startTestApp(
+			{ ...npmRepo, procNetTcp: procNet(6543) },
+			{ probe: async () => false, readyTimeoutMs: 50 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.preview).toBeNull();
+		expect(report.summary).toContain(
+			"The preview did not start: listening on port(s) 6543, which are not in the published preview port list",
+		);
+		expect(report.runtime?.startup).toBe("SUCCESS");
+		expect(report.runtime?.reason).toBeNull();
+		expect(report.runtime?.accessibility).toEqual({
+			port: 6543,
+			status: "not_exposed",
+			reason:
+				"listening on port(s) 6543, which are not in the published preview port list (3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321)",
+			url: null,
+		});
+		expect(report.executedCommands.at(-1)).toEqual({
+			phase: "RUNNING",
+			command: "npm start",
+			outcome: "SUCCESS",
+			exitCode: null,
+		});
+		expect(provider.exposeCalls).toEqual([]);
+	});
+
+	it("reports startup SUCCESS with not_accessible for a non-HTTP listener", async () => {
+		const { base } = await startTestApp(
+			{ ...npmRepo, procNetTcp: procNet(3000) },
+			{ probe: async () => false, readyTimeoutMs: 30 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.preview).toBeNull();
+		expect(report.runtime?.startup).toBe("SUCCESS");
+		expect(report.runtime?.reason).toBeNull();
+		expect(report.runtime?.accessibility).toEqual({
+			port: 3000,
+			status: "not_accessible",
+			reason: "listening on port(s) 3000, but no HTTP response was received",
+			url: null,
+		});
+		expect(report.summary).toContain("no HTTP response was received");
+		expect(report.executedCommands.at(-1)).toMatchObject({
+			phase: "RUNNING",
+			outcome: "SUCCESS",
+			exitCode: null,
+		});
+	});
+
+	it("records not_attempted accessibility when no listener appears", async () => {
+		const { base } = await startTestApp(
+			{ ...npmRepo, procNetTcp: procNet() },
+			{ probe: async () => false, readyTimeoutMs: 20 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.runtime?.startup).toBe("TIMED_OUT");
+		expect(report.runtime?.accessibility).toEqual({
+			port: null,
+			status: "not_attempted",
+			reason: "no listening port was detected within 20 ms",
+			url: null,
+		});
+		expect(report.executedCommands.at(-1)).toMatchObject({
+			phase: "RUNNING",
+			outcome: "TIMED_OUT",
+			exitCode: null,
+		});
 	});
 
 	it("does not attempt build or runtime when Python install fails", async () => {

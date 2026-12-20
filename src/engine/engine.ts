@@ -405,6 +405,12 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 						: "no start or dev script in package.json"),
 				durationMs: null,
 				logs: [],
+				accessibility: {
+					port: null,
+					status: "not_attempted",
+					reason: "no runtime was started",
+					url: null,
+				},
 			};
 			await finish("SUCCESS", {
 				summary: `${successSummary(plan)} ${
@@ -431,6 +437,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			reason: result.reason,
 			durationMs: result.durationMs,
 			logs: result.logs,
+			accessibility: result.accessibility,
 		};
 		steps.push({
 			phase: "RUNNING",
@@ -456,7 +463,10 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				services.preview?.lifetimeMs ?? PREVIEW_LIFETIME_MINUTES * 60_000,
 			);
 		} else {
-			const reason = result.reason ?? "runtime startup failed";
+			const reason =
+				result.reason ??
+				result.accessibility.reason ??
+				"runtime startup failed";
 			store.appendLog(id, `runtime startup ${result.startup}: ${reason}`);
 			await finish("PARTIAL", {
 				summary: `${successSummary(plan)} The preview did not start: ${reason}.`,
