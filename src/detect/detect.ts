@@ -1,7 +1,9 @@
+import { STATIC_SERVE_COMMAND } from "../sandbox/static-server.js";
 import type {
 	DetectionInput,
 	PackageManager,
 	PackageManagerChoice,
+	RuntimeDetection,
 	SetupPlan,
 	WorkspaceInfo,
 } from "./types.js";
@@ -49,11 +51,17 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 			kind: "static",
 			packageManager: null,
 			commands: { install: null, build: null, run: null },
+			runtime: {
+				command: STATIC_SERVE_COMMAND,
+				source: "static-site",
+				reason: null,
+			},
 			detectedFiles: [staticEntry],
 			notes: [
 				staticEntry === "index.html"
 					? "no package.json: the repository is served as static files instead of built"
 					: `no package.json: static entry detected as ${staticEntry} and served as static files`,
+				"runtime: static site served by the sandbox static server",
 			],
 			reason: null,
 			workspaces: null,
@@ -79,6 +87,11 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 			kind: "unsupported",
 			packageManager: null,
 			commands: { install: null, build: null, run: null },
+			runtime: {
+				command: null,
+				source: null,
+				reason: "runtime startup is not supported for this project",
+			},
 			detectedFiles: markers,
 			notes: [],
 			reason,
@@ -99,6 +112,11 @@ export function detectSetup(input: DetectionInput): SetupPlan {
 		kind: "unsupported",
 		packageManager: null,
 		commands: { install: null, build: null, run: null },
+		runtime: {
+			command: null,
+			source: null,
+			reason: "runtime startup is not supported for this project",
+		},
 		detectedFiles: [],
 		notes: [],
 		reason,
@@ -127,6 +145,11 @@ function detectPythonProject(
 			kind: "unsupported",
 			packageManager: null,
 			commands: { install: null, build: null, run: null },
+			runtime: {
+				command: null,
+				source: null,
+				reason: "runtime startup is not supported for this project",
+			},
 			detectedFiles: unsupported,
 			notes: [],
 			reason: `Python project detected (${unsupported.join(", ")}); automatic setup supports requirements.txt and pyproject.toml only`,
@@ -185,6 +208,11 @@ function detectPythonProject(
 		kind: "python",
 		packageManager: null,
 		commands: { install, build: null, run: null },
+		runtime: {
+			command: null,
+			source: null,
+			reason: "Python start commands are not detected yet",
+		},
 		detectedFiles,
 		notes,
 		reason: null,
@@ -225,11 +253,24 @@ function detectNodeProject(
 			: `${packageManager.name} install`;
 
 	const build = scripts.build ? `${packageManager.name} run build` : null;
-	const run = scripts.start
-		? `${packageManager.name} start`
+	const runtime: RuntimeDetection = scripts.start
+		? {
+				command: `${packageManager.name} start`,
+				source: "package.json-start",
+				reason: null,
+			}
 		: scripts.dev
-			? `${packageManager.name} run dev`
-			: null;
+			? {
+					command: `${packageManager.name} run dev`,
+					source: "package.json-dev",
+					reason: null,
+				}
+			: {
+					command: null,
+					source: null,
+					reason: "no start or dev script in package.json",
+				};
+	const run = runtime.command;
 
 	const workspaces = readWorkspaces(parsed, rootPaths);
 	const workspacePackages = workspacePackagesFrom(input.paths);
@@ -259,12 +300,19 @@ function detectNodeProject(
 	}
 
 	if (!build) notes.push("no build script in package.json");
-	if (!run) notes.push("no start or dev script in package.json");
+	if (runtime.source === "package.json-start") {
+		notes.push("startup command from package.json scripts.start");
+	} else if (runtime.source === "package.json-dev") {
+		notes.push("startup command from package.json scripts.dev");
+	} else if (!run) {
+		notes.push("no start or dev script in package.json");
+	}
 
 	return {
 		kind: "node",
 		packageManager,
 		commands: { install, build, run },
+		runtime,
 		detectedFiles: ["package.json", ...detectedLockfiles],
 		notes,
 		reason: null,

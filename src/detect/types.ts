@@ -30,10 +30,23 @@ export interface WorkspaceInfo {
 	patterns: string[];
 }
 
+export type RuntimeSource =
+	| "package.json-start"
+	| "package.json-dev"
+	| "static-site"
+	| null;
+
+export interface RuntimeDetection {
+	command: string | null;
+	source: RuntimeSource;
+	reason: string | null;
+}
+
 export interface SetupPlan {
 	kind: ProjectKind;
 	packageManager: PackageManagerChoice | null;
 	commands: SetupCommands;
+	runtime: RuntimeDetection;
 	detectedFiles: string[];
 	notes: string[];
 	reason: string | null;

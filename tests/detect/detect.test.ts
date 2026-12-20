@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { detectSetup } from "../../src/detect/detect.js";
 import { loadDetectionInput } from "../../src/detect/load.js";
+import { STATIC_SERVE_COMMAND } from "../../src/sandbox/static-server.js";
 
 const fixture = (name: string): string =>
 	new URL(`../fixtures/${name}/`, import.meta.url).pathname;
@@ -20,6 +21,12 @@ describe("detectSetup", () => {
 			run: "npm start",
 		});
 		expect(plan.detectedFiles).toEqual(["package.json", "package-lock.json"]);
+		expect(plan.runtime).toEqual({
+			command: "npm start",
+			source: "package.json-start",
+			reason: null,
+		});
+		expect(plan.notes.join(" ")).toMatch(/scripts\.start/);
 		expect(plan.reason).toBeNull();
 	});
 
@@ -29,6 +36,12 @@ describe("detectSetup", () => {
 		expect(plan.commands.install).toBe("yarn install");
 		expect(plan.commands.build).toBe("yarn run build");
 		expect(plan.commands.run).toBe("yarn run dev");
+		expect(plan.runtime).toEqual({
+			command: "yarn run dev",
+			source: "package.json-dev",
+			reason: null,
+		});
+		expect(plan.notes.join(" ")).toMatch(/scripts\.dev/);
 	});
 
 	it("detects a pnpm project from pnpm-lock.yaml", async () => {
@@ -43,6 +56,11 @@ describe("detectSetup", () => {
 			build: "pnpm run build",
 			run: "pnpm start",
 		});
+		expect(plan.runtime).toEqual({
+			command: "pnpm start",
+			source: "package.json-start",
+			reason: null,
+		});
 	});
 
 	it("records an ambiguous package manager when there is no lockfile or field", async () => {
@@ -54,6 +72,11 @@ describe("detectSetup", () => {
 		});
 		expect(plan.notes.join(" ")).toMatch(/ambiguous/);
 		expect(plan.commands.run).toBeNull();
+		expect(plan.runtime).toEqual({
+			command: null,
+			source: null,
+			reason: "no start or dev script in package.json",
+		});
 	});
 
 	it("detects a static site without a package.json", async () => {
@@ -61,7 +84,15 @@ describe("detectSetup", () => {
 		expect(plan.kind).toBe("static");
 		expect(plan.packageManager).toBeNull();
 		expect(plan.commands).toEqual({ install: null, build: null, run: null });
+		expect(plan.runtime).toEqual({
+			command: STATIC_SERVE_COMMAND,
+			source: "static-site",
+			reason: null,
+		});
 		expect(plan.notes.join(" ")).toMatch(/static/);
+		expect(plan.notes.join(" ")).toMatch(
+			/runtime: static site served by the sandbox static server/,
+		);
 	});
 
 	it("reports no match as unsupported with a reason", async () => {
@@ -292,6 +323,92 @@ describe("detectSetup", () => {
 		expect(nestedOnly.reason).toMatch(
 			/nested Python manifests found at services\/api\/pyproject\.toml/,
 		);
+	});
+
+	it("prefers scripts.start over scripts.dev and records the source", () => {
+		const plan = detectSetup({
+			paths: ["package.json"],
+			packageJson: JSON.stringify({
+				scripts: { start: "node server.js", dev: "vite" },
+			}),
+		});
+		expect(plan.runtime).toEqual({
+			command: "npm start",
+			source: "package.json-start",
+			reason: null,
+		});
+		expect(plan.notes).toContain(
+			"startup command from package.json scripts.start",
+		);
+	});
+
+	it("records a dev-only startup command with its source", () => {
+		const plan = detectSetup({
+			paths: ["package.json"],
+			packageJson: JSON.stringify({ scripts: { dev: "vite" } }),
+		});
+		expect(plan.runtime).toEqual({
+			command: "npm run dev",
+			source: "package.json-dev",
+			reason: null,
+		});
+		expect(plan.notes).toContain(
+			"startup command from package.json scripts.dev",
+		);
+	});
+
+	it("explains when a Node project has no startup script", () => {
+		const plan = detectSetup({
+			paths: ["package.json"],
+			packageJson: JSON.stringify({ scripts: { build: "tsc" } }),
+		});
+		expect(plan.commands.run).toBeNull();
+		expect(plan.runtime).toEqual({
+			command: null,
+			source: null,
+			reason: "no start or dev script in package.json",
+		});
+		expect(plan.notes).toContain("no start or dev script in package.json");
+	});
+
+	it("does not promote sub-package start scripts in a workspace", () => {
+		const plan = detectSetup({
+			paths: ["package.json", "packages/app/package.json"],
+			packageJson: JSON.stringify({
+				workspaces: ["packages/*"],
+				scripts: { build: "tsc" },
+			}),
+		});
+		expect(plan.runtime).toEqual({
+			command: null,
+			source: null,
+			reason: "no start or dev script in package.json",
+		});
+		expect(
+			plan.notes.some(
+				(note) => note.includes("packages/app") && /start/i.test(note),
+			),
+		).toBe(false);
+	});
+
+	it("records an unsupported runtime reason for unsupported projects", () => {
+		const none = detectSetup({ paths: ["README.md"], packageJson: null });
+		expect(none.kind).toBe("unsupported");
+		expect(none.runtime).toEqual({
+			command: null,
+			source: null,
+			reason: "runtime startup is not supported for this project",
+		});
+		const python = detectSetup({
+			paths: ["setup.py"],
+			packageJson: null,
+		});
+		expect(python.kind).toBe("unsupported");
+		expect(python.runtime).toEqual({
+			command: null,
+			source: null,
+			reason: "runtime startup is not supported for this project",
+		});
 	});
 
 	it("reports detected unsupported ecosystems with a reason", async () => {

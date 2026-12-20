@@ -5,8 +5,6 @@ import type { JobId, PreviewInfo } from "./types.js";
 export const PREVIEW_PORTS = [3000, 5173, 8080, 4321];
 export const PREVIEW_LIFETIME_MINUTES = 25;
 export const PREVIEW_READY_TIMEOUT_MS = 20_000;
-export const STATIC_SERVE_COMMAND =
-	"node /opt/static-server.mjs /workspace 3000";
 
 const PROBE_INTERVAL_MS = 500;
 const PROBE_TIMEOUT_MS = 1_000;
