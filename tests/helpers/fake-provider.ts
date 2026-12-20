@@ -22,6 +22,8 @@ export interface FakeRepoOptions {
 		prefix: string;
 		stats: Partial<SandboxStats>;
 	}[];
+	runtimeExitCode?: number | null;
+	runtimeLogs?: string;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -78,6 +80,17 @@ export class FakeSandboxProvider implements SandboxProvider {
 		}
 		for (const [prefix, output] of Object.entries(this.options.outputs ?? {})) {
 			if (command.startsWith(prefix)) return ok(output);
+		}
+		if (command.includes(".run.exit")) {
+			return ok(
+				this.options.runtimeExitCode === undefined ||
+					this.options.runtimeExitCode === null
+					? ""
+					: `${this.options.runtimeExitCode}\n`,
+			);
+		}
+		if (command.startsWith("tail -n") && command.includes(".run.log")) {
+			return ok(this.options.runtimeLogs ?? "");
 		}
 		if (command.startsWith("git clone")) return ok();
 		if (command.startsWith("git rev-parse HEAD"))

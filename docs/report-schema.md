@@ -96,7 +96,7 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 
 `REPORT_LIMITS` fixes the caps that keep a report usable:
 
-- logs: 200 lines, 2,000 characters per line; upstream of this, the provider retains at most 256 KiB per command and the runner passes only the last 40 lines per command, clipped to 500 characters (F4.3);
+- logs: 200 lines, 2,000 characters per line; upstream of this, the provider retains at most 256 KiB per command and the runner passes only the last 40 lines per command, clipped to 500 characters (F4.3); runtime logs use the same 40-line / 500-character tail in `JobReport.runtime.logs` (F5.2) and map into the combined v1 log list;
 - AI explanations: 20 entries, 4,000 characters each;
 - evidence: 10 references per field;
 - any other list: 200 items (schema-level guidance; enforced by producers).
@@ -131,13 +131,20 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 | `setupRam.measuredPeak` (F4.4) | `requirements.setupRam.measuredPeak` (`kind: "measured"`, `limitHit`/`reliable` carried) |
 | `setupRam.localEstimate` (F4.4; was the old `setupRam.value`) | `requirements.setupRam.localEstimate` (`kind: "estimated"`) |
 | `setupRam.phases[]` (F4.4) | `requirements.setupRam.phases[]` (optional, lower-case phases, `kind: "measured"`) |
+| `runtime.command` / `runtime.reason` (F5.2) | not carried verbatim; startup reason becomes `execution.startup.note`, command is evidence |
+| `runtime.startup` (F5.2) | `execution.startup` (lower-case `success`/`failed`/`timed_out`/`not_supported`) |
+| `runtime.durationMs` (F5.2) | `execution.durationMs` (launch to ready/failure; unavailable when no runtime attempt) |
+| `runtime.logs` (F5.2) | appended after setup logs in `execution.logs.lines`, with truncation counters; kept separate in the API and UI |
+| `runtime.accessibility` (reserved, F5.3) | `execution.accessibility` |
+| `runtime.ram` / `runtime.cpu` (reserved, F5.4) | `requirements.runtimeRam` / `requirements.runtimeCpu` |
+| `runtime.cleanup` (reserved, F5.5) | not carried in v1; recorded in logs/notes |
 | `runtimeRam` | `requirements.runtimeRam` |
 | `preview` | `preview` |
-| `logs` | `execution.logs.lines` with `truncated`/`omittedLineCount` |
+| `logs` | setup logs in `execution.logs.lines` with `truncated`/`omittedLineCount` |
 | `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
 | `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`.
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`. Since F5.2, runtime startup, duration and bounded runtime logs live in `JobReport.runtime`, separate from setup logs and from the build result; the v1 writer maps them to `execution.startup`, `execution.durationMs` and `execution.logs.lines`.
 
 ## Out of scope in F1.2
 

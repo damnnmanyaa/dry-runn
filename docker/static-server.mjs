@@ -35,4 +35,6 @@ createServer(async (req, res) => {
 		"content-type": types[extname(target)] ?? "application/octet-stream",
 	});
 	createReadStream(target).pipe(res);
-}).listen(port, "0.0.0.0");
+}).listen(port, "0.0.0.0", () => {
+	console.log(`static server listening on port ${port}`);
+});

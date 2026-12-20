@@ -104,6 +104,13 @@ describe("accessibility markup", () => {
 		);
 	});
 
+	it("labels the runtime log block through a semantic section", async () => {
+		const html = await read("web/index.html");
+		expect(html).toMatch(
+			/<section aria-labelledby="exec-runtime-logs-title"><pre id="exec-runtime-logs"><\/pre><\/section>/,
+		);
+	});
+
 	it("pairs every badge state with a symbol", async () => {
 		const css = await read("web/style.css");
 		expect(css).toContain('.badge[data-state="ok"]::before');

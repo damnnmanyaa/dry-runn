@@ -261,6 +261,8 @@ function resetExecution() {
 	document.querySelector("#exec-commands tbody").replaceChildren();
 	document.querySelector("#exec-errors").replaceChildren();
 	document.querySelector("#exec-ram").textContent = "(not measured yet)";
+	document.querySelector("#exec-runtime").textContent = "(not attempted yet)";
+	document.querySelector("#exec-runtime-logs").textContent = "";
 }
 
 function appendLiveLog(line) {
@@ -318,6 +320,11 @@ function renderExecution(report) {
 	document.querySelector("#exec-ram").textContent = report?.setupRam
 		? formatMeasuredPeak(report.setupRam)
 		: "(not measured yet)";
+	document.querySelector("#exec-runtime").textContent = formatRuntimeStartup(
+		report?.runtime,
+	);
+	document.querySelector("#exec-runtime-logs").textContent =
+		report?.runtime?.logs?.join("\n") ?? "";
 }
 
 const UNAVAILABLE = "Unavailable";
@@ -439,7 +446,25 @@ function viewFromJobReport(report, job) {
 			available: true,
 			blocks: [
 				{ type: "stepsTable", steps: report.executedCommands },
+				{
+					type: "definitionList",
+					items: [
+						["Runtime startup", formatRuntimeStartup(report.runtime)],
+						["Runtime command", report.runtime?.command ?? "—"],
+					],
+				},
 				{ type: "logs", lines: report.logs },
+				...(report.runtime
+					? [
+							{
+								type: "logs",
+								lines: report.runtime.logs ?? [],
+								label: "runtime logs",
+							},
+						]
+					: [
+							{ type: "text", text: "Runtime was not attempted for this run." },
+						]),
 				{
 					type: "text",
 					text: report.preview
@@ -654,6 +679,23 @@ function viewFromV1(report, job) {
 			blocks: [
 				{ type: "stepsTable", steps: report.execution.steps },
 				{
+					type: "definitionList",
+					items: [
+						[
+							"Runtime startup",
+							reportedText(report.execution.startup, "not attempted"),
+						],
+						[
+							"Accessibility",
+							reportedText(report.execution.accessibility, "not attempted"),
+						],
+						[
+							"Runtime duration",
+							reportedText(report.execution.durationMs, "not measured"),
+						],
+					],
+				},
+				{
 					type: "logs",
 					lines: report.execution.logs.lines,
 					omitted: report.execution.logs.omittedLineCount,
@@ -819,7 +861,7 @@ function renderBlock(block) {
 		case "stepsTable":
 			return buildStepsTable(block.steps ?? []);
 		case "logs":
-			return buildLogViewer(block.lines ?? [], block.omitted ?? 0);
+			return buildLogViewer(block.lines ?? [], block.omitted ?? 0, block.label);
 		case "table": {
 			const table = document.createElement("table");
 			const head = document.createElement("thead");
@@ -959,7 +1001,7 @@ function scrollWrap(table) {
 	return wrapper;
 }
 
-function buildLogViewer(lines, omitted) {
+function buildLogViewer(lines, omitted, label = "logs") {
 	logViewerCounter += 1;
 	const preId = `log-viewer-${logViewerCounter}`;
 	const wrapper = document.createElement("div");
@@ -971,7 +1013,7 @@ function buildLogViewer(lines, omitted) {
 	toggle.className = "log-toggle";
 	toggle.setAttribute("aria-expanded", "false");
 	toggle.setAttribute("aria-controls", preId);
-	toggle.textContent = `Show logs (${summary})`;
+	toggle.textContent = `Show ${label} (${summary})`;
 
 	const controls = document.createElement("div");
 	controls.className = "log-controls";
@@ -1029,8 +1071,8 @@ function buildLogViewer(lines, omitted) {
 		controls.hidden = open;
 		pre.hidden = open;
 		toggle.textContent = open
-			? `Show logs (${summary})`
-			: `Hide logs (${summary})`;
+			? `Show ${label} (${summary})`
+			: `Hide ${label} (${summary})`;
 		if (!open) draw();
 	});
 	search.addEventListener("input", draw);
@@ -1080,6 +1122,16 @@ function renderPreview(preview) {
 	document.querySelector("#preview-expiry").textContent =
 		preview.expiresAt ?? "(not set)";
 	show(previewSection);
+}
+
+function formatRuntimeStartup(runtime) {
+	if (!runtime) return `${UNAVAILABLE}: runtime was not attempted`;
+	const duration =
+		runtime.durationMs === null || runtime.durationMs === undefined
+			? ""
+			: ` (${runtime.durationMs} ms)`;
+	const reason = runtime.reason ? ` — ${runtime.reason}` : "";
+	return `${normalizeOutcome(runtime.startup)}${duration}${reason}`;
 }
 
 function formatMeasuredPeak(ram) {

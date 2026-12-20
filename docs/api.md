@@ -68,6 +68,13 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
     "localEstimate": { "value": 712, "unit": "MB", "kind": "estimated", "method": "…", "caveat": "…", "limitHit": false },
     "phases": [{ "phase": "INSTALLING", "value": 160, "unit": "MB", "kind": "measured", "method": "sampling_1s", "caveat": "…", "limitHit": false, "reliable": true }]
   },
+  "runtime": {
+    "command": "npm start",
+    "startup": "SUCCESS",
+    "reason": null,
+    "durationMs": 1234,
+    "logs": ["bounded runtime lines"]
+  },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
   "summary": "…",
@@ -76,7 +83,7 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
 }
 ```
 
-`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters.
+`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Setup logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters. Runtime logs are stored separately in `runtime.logs` with the same 40-line / 500-character tail bounds.
 
 **Setup RAM (F4.4):** `setupRam` is `null` when no peak was measured. Otherwise it keeps measured and estimated values apart:
 
@@ -107,6 +114,19 @@ Both interfaces consume the same values; neither may invent new ones:
 Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/build exit 124 → `TIMED_OUT`; exit 137 → job `LIMIT_REACHED` (the command row itself is `FAILED`); a preview that fails to start after setup → `PARTIAL`; unsupported detection → `PARTIAL`; `SKIPPED` and `NOT_SUPPORTED` never fail the job.
 
 **Step timeouts and output bounds (F4.3):** each phase has its own timeout budget (`STEP_TIMEOUT_MS`: cloning 5 min, installing 10 min, building 10 min; uncalibrated development constants). The provider honours a per-call `timeoutMs` override; a timeout is recorded as command `TIMED_OUT` with exit code 124 and job `TIMED_OUT`. Installation is validated before the build starts: a failed or timed-out install never runs the build, and the failure summary names the phase, command, exit code and skipped later step (for example "Dependency installation failed: `npm ci` exited 1. Build was not attempted."). Each provider command captures at most 256 KiB (`MAX_COMMAND_OUTPUT_BYTES`); overflow is discarded and noted on stderr as a truncation line. Workspace repositories run the root install/build commands from F4.1 detection; nested package commands are never guessed.
+
+**Runtime startup and logs (F5.2):** `runtime` is `null` unless setup succeeded — no runtime is attempted after a clone/install/build failure or for an unsupported repository. Once setup succeeds, `runtime` is:
+
+- `command` — the detected startup command (F5.1), or `null` when no command was detected.
+- `startup` — one of `SUCCESS`, `FAILED`, `TIMED_OUT`, `NOT_SUPPORTED` (spec §6.2 vocabulary). `SUCCESS` only when the application became ready and a preview was created; `FAILED` when the process exited before becoming ready (`reason` includes the exit code, and the `RUNNING` command row records that exit code); `TIMED_OUT` when readiness did not arrive within `RUNTIME_READY_TIMEOUT_MS` (default 20,000 ms; `RUNNING` row has `exitCode: null`); `NOT_SUPPORTED` when no start command exists (setup outcome remains `SUCCESS`).
+- `reason` — `null` on success, otherwise an explicit explanation.
+- `durationMs` — launch to ready/failure, not preview lifetime; `null` when runtime was not attempted (`NOT_SUPPORTED` / no runtime).
+- `logs` — bounded tail (last 40 lines, each clipped to 500 characters) captured from the sandbox runtime log, separate from setup `logs`. The runtime log content is not mixed into setup logs.
+- Optional reserved slots `accessibility`, `ram`, `cpu` and `cleanup` are omitted until F5.3–F5.5 populate them.
+
+Existing preview behaviour is preserved: a ready app returns the loopback-only `preview` URL with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
+
+**Migration note (F5.2):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. Consumers must tolerate `runtime: null` and the reserved optional slots.
 
 Allowed transitions:
 
@@ -243,6 +263,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Install/build validation (per-step timeouts, install-gated build, failure summaries, bounded output, root-only workspace commands) | F4.3 (implemented) | `STEP_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_BYTES`, 40-line/500-char log tail; documented in §1.5 |
 | Setup RAM measurement model (`setupRam.measuredPeak` / `localEstimate` / `phases`, recorded method, limit-hit flags) | F4.4 (implemented) | Migrated from single `setupRam` estimate shown in §1.4; documented in §1.5 and `docs/report-schema.md` |
 | Python ecosystem setup support (`projectType: "python"`, venv install, SKIPPED build, NOT_SUPPORTED runtime) | F4.6 (implemented) | Setup-only; runtime/preview and other ecosystems remain unsupported; documented in §1.5 |
+| Runtime startup and logs (`runtime` object on `JobReport`: command, startup outcome, reason, duration, bounded logs) | F5.2 (implemented) | Additive field; separate startup result and runtime logs preserved; documented in §1.4–§1.5 and `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |
