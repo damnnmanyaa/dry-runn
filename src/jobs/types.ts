@@ -62,8 +62,8 @@ export interface SetupRamReport {
 }
 
 export interface RuntimeAccessibility {
-	status: "accessible" | "not_accessible" | "not_exposed" | "not_attempted";
 	port: number | null;
+	status: "accessible" | "not_accessible" | "not_exposed" | "not_attempted";
 	reason: string | null;
 	url: string | null;
 }

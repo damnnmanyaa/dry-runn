@@ -24,6 +24,8 @@ export interface FakeRepoOptions {
 	}[];
 	runtimeExitCode?: number | null;
 	runtimeLogs?: string;
+	procNetTcp?: string;
+	procNetTcp6?: string;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -40,6 +42,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 		timeoutMs: number | undefined;
 	}[] = [];
 	readonly destroyed: string[] = [];
+	readonly exposeCalls: number[] = [];
 	private readonly live = new Set<string>();
 	private activeStats: Partial<SandboxStats> = {};
 	private counter = 0;
@@ -80,6 +83,18 @@ export class FakeSandboxProvider implements SandboxProvider {
 		}
 		for (const [prefix, output] of Object.entries(this.options.outputs ?? {})) {
 			if (command.startsWith(prefix)) return ok(output);
+		}
+		if (
+			command === "cat /proc/net/tcp" &&
+			this.options.procNetTcp !== undefined
+		) {
+			return ok(this.options.procNetTcp);
+		}
+		if (
+			command === "cat /proc/net/tcp6" &&
+			this.options.procNetTcp6 !== undefined
+		) {
+			return ok(this.options.procNetTcp6);
 		}
 		if (command.includes(".run.exit")) {
 			return ok(
@@ -128,6 +143,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 		_sandbox: SandboxHandle,
 		port: number,
 	): Promise<ExposedPort> {
+		this.exposeCalls.push(port);
 		return { port, url: `http://127.0.0.1:${port}`, expiresAt: null };
 	}
 

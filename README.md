@@ -21,11 +21,11 @@ This project is in its first phase. It runs the selected repository in a local D
 | Website | Working against the API |
 | Repository detection | Working for npm, Yarn, pnpm, static sites and Python |
 | Python repositories | Setup only: installs from `requirements.txt` or `pyproject.toml` in a `.venv` inside the sandbox. No Python build step is attempted, and Python runtime/preview is not supported yet |
-| Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration and bounded runtime logs are reported separately from setup logs; previews stay loopback-only with 25-minute expiry |
+| Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration, bounded runtime logs, detected listening port and a separate accessibility result (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) are reported; previews stay loopback-only with 25-minute expiry |
 | Setup RAM estimate | Working from the measured container peak; measured peak and local estimate are reported separately. The margin is not calibrated against local machines yet — see [RAM estimation methodology](docs/ram-methodology.md) |
 | Runtime RAM | Not built |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
-| Local preview | Local only: static sites and apps listening on ports 3000, 5173, 8080 or 4321, reachable at `127.0.0.1`, expires after 25 minutes, marked untrusted |
+| Local preview | Local only: static sites and apps listening on ports 3000, 4173, 5000, 5173, 8000, 8080, 8081 or 4321, reachable at `127.0.0.1`, expires after 25 minutes, marked untrusted. Ports outside that published list are reported as not exposed, never published |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
 

@@ -73,7 +73,8 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
     "startup": "SUCCESS",
     "reason": null,
     "durationMs": 1234,
-    "logs": ["bounded runtime lines"]
+    "logs": ["bounded runtime lines"],
+    "accessibility": { "port": 3000, "status": "accessible", "reason": null, "url": "http://127.0.0.1:49153" }
   },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
@@ -122,11 +123,20 @@ Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/bui
 - `reason` — `null` on success, otherwise an explicit explanation.
 - `durationMs` — launch to ready/failure, not preview lifetime; `null` when runtime was not attempted (`NOT_SUPPORTED` / no runtime).
 - `logs` — bounded tail (last 40 lines, each clipped to 500 characters) captured from the sandbox runtime log, separate from setup `logs`. The runtime log content is not mixed into setup logs.
-- Optional reserved slots `accessibility`, `ram`, `cpu` and `cleanup` are omitted until F5.3–F5.5 populate them.
+- `accessibility` — F5.3 listening-port and HTTP accessibility result (see below). Optional reserved slots `ram`, `cpu` and `cleanup` are omitted until F5.4–F5.5 populate them.
 
 Existing preview behaviour is preserved: a ready app returns the loopback-only `preview` URL with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
 
-**Migration note (F5.2):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. Consumers must tolerate `runtime: null` and the reserved optional slots.
+**Listening ports and accessibility (F5.3):** before probing, the runner reads `/proc/net/tcp` and `/proc/net/tcp6` inside the sandbox and probes only listening ports that are in the published preview port list (`PREVIEW_PORTS`: 3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321; published on `127.0.0.1` only). `runtime.accessibility` is `{ port, status, reason, url }`:
+
+- `accessible` — an HTTP probe succeeded; `port` and `url` are set and the preview is created on that port.
+- `not_accessible` — published port(s) are listening but no HTTP response arrived before the readiness timeout; startup is `SUCCESS`, `preview` is `null`, job outcome is `PARTIAL`, and `reason` names the port(s).
+- `not_exposed` — the application is listening, but none of its ports is in the published preview list; startup is `SUCCESS`, `preview` is `null`, job outcome is `PARTIAL`, and `reason` names the listeners and published list. Arbitrary ports are never published.
+- `not_attempted` — no runtime was started, the process exited before readiness, no listening port appeared before the timeout, or port detection was unavailable with no reachable configured preview port; `reason` explains which.
+
+Startup and accessibility are separate results: `startup: "SUCCESS"` can coexist with `accessibility.status: "not_accessible"` or `"not_exposed"`, and only `"accessible"` produces a preview URL. If `/proc/net/*` cannot be read (non-Linux or stub provider), port detection is marked unavailable, the accessibility check falls back to the configured preview ports (the reason records the fallback), and startup times out if none responds. A readable `/proc/net` with valid headers but no listeners is a valid empty detection, not an unavailable one.
+
+**Migration note (F5.2/F5.3):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. `runtime.accessibility` was reserved in F5.2 and is populated in F5.3 for every `runtime` object. Consumers must tolerate `runtime: null` and the remaining reserved optional slots.
 
 Allowed transitions:
 
@@ -264,6 +274,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Setup RAM measurement model (`setupRam.measuredPeak` / `localEstimate` / `phases`, recorded method, limit-hit flags) | F4.4 (implemented) | Migrated from single `setupRam` estimate shown in §1.4; documented in §1.5 and `docs/report-schema.md` |
 | Python ecosystem setup support (`projectType: "python"`, venv install, SKIPPED build, NOT_SUPPORTED runtime) | F4.6 (implemented) | Setup-only; runtime/preview and other ecosystems remain unsupported; documented in §1.5 |
 | Runtime startup and logs (`runtime` object on `JobReport`: command, startup outcome, reason, duration, bounded logs) | F5.2 (implemented) | Additive field; separate startup result and runtime logs preserved; documented in §1.4–§1.5 and `docs/report-schema.md` |
+| Listening port detection and accessibility (`runtime.accessibility`, `/proc/net` listener discovery, published-port only previews) | F5.3 (implemented) | Populates reserved slot; separate startup vs accessibility; documented in §1.5 and `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

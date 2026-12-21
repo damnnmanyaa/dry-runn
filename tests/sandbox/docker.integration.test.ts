@@ -88,6 +88,12 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			expect(result.logs).toContain("runtime-ready");
 			expect(result.durationMs).toBeGreaterThanOrEqual(0);
 			expect(result.preview).not.toBeNull();
+			expect(result.accessibility).toEqual({
+				port: 3000,
+				status: "accessible",
+				reason: null,
+				url: result.preview?.url,
+			});
 			const response = await fetch(result.preview?.url ?? "");
 			expect(response.status).toBe(200);
 			expect(await response.text()).toBe("ok");
@@ -113,6 +119,14 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			expect(result.exitCode).toBe(3);
 			expect(result.reason).toContain("exited with code 3");
 			expect(result.logs).toContain("startup boom");
+			expect(result.accessibility).toMatchObject({
+				port: null,
+				status: "not_attempted",
+				url: null,
+			});
+			expect(result.accessibility.reason).toContain(
+				"exited with code 3 before accessibility could be checked",
+			);
 		} finally {
 			await provider.destroy(sandbox);
 		}
@@ -134,6 +148,101 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			expect(result.preview).toBeNull();
 			expect(result.reason).toContain("within 800 ms");
 			expect(result.logs).toEqual([]);
+			expect(result.accessibility).toEqual({
+				port: null,
+				status: "not_attempted",
+				reason: "no listening port was detected within 800 ms",
+				url: null,
+			});
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("discovers a listening port on a non-default preview port", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [4173] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const server =
+				"require('http').createServer((q, s) => s.end('non-default')).listen(4173)";
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify(server)}`,
+				{ publishedPorts: [4173], readyTimeoutMs: 15_000 },
+			);
+			expect(result.startup).toBe("SUCCESS");
+			expect(result.preview).not.toBeNull();
+			expect(result.accessibility).toEqual({
+				port: 4173,
+				status: "accessible",
+				reason: null,
+				url: result.preview?.url,
+			});
+			expect(await (await fetch(result.preview?.url ?? "")).text()).toBe(
+				"non-default",
+			);
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("reports a real listening port outside the published list as not_exposed", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const server =
+				"require('http').createServer((q, s) => s.end('hidden')).listen(4173)";
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify(server)}`,
+				{ publishedPorts: [3000], readyTimeoutMs: 5_000 },
+			);
+			expect(result.startup).toBe("SUCCESS");
+			expect(result.preview).toBeNull();
+			expect(result.accessibility).toMatchObject({
+				port: 4173,
+				status: "not_exposed",
+				url: null,
+			});
+			expect(result.accessibility.reason).toContain(
+				"not in the published preview port list",
+			);
+		} finally {
+			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("reports startup SUCCESS with not_accessible for a real non-HTTP listener", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const server =
+				"require('net').createServer((sock) => { sock.on('data', () => {}); }).listen(3000)";
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify(server)}`,
+				{ publishedPorts: [3000], readyTimeoutMs: 800 },
+			);
+			expect(result.startup).toBe("SUCCESS");
+			expect(result.reason).toBeNull();
+			expect(result.preview).toBeNull();
+			expect(result.accessibility).toMatchObject({
+				port: 3000,
+				status: "not_accessible",
+				url: null,
+			});
+			expect(result.accessibility.reason).toContain(
+				"no HTTP response was received",
+			);
 		} finally {
 			await provider.destroy(sandbox);
 		}

@@ -1,10 +1,11 @@
 import type { SandboxHandle, SandboxProvider } from "../sandbox/provider.js";
 import type { CommandOutcome } from "./lifecycle.js";
+import { detectListeningPorts } from "./listening-ports.js";
 import { boundedLogTail } from "./logs.js";
 import type { InMemoryJobStore } from "./store.js";
-import type { JobId, PreviewInfo } from "./types.js";
+import type { JobId, PreviewInfo, RuntimeAccessibility } from "./types.js";
 
-export const PREVIEW_PORTS = [3000, 5173, 8080, 4321];
+export const PREVIEW_PORTS = [3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321];
 export const PREVIEW_LIFETIME_MINUTES = 25;
 export const RUNTIME_READY_TIMEOUT_MS = 20_000;
 export const PREVIEW_READY_TIMEOUT_MS = RUNTIME_READY_TIMEOUT_MS;
@@ -45,6 +46,7 @@ export interface RuntimeStartResult {
 	durationMs: number;
 	exitCode: number | null;
 	logs: string[];
+	accessibility: RuntimeAccessibility;
 }
 
 export function buildRuntimeLaunchCommand(command: string): string {
@@ -65,22 +67,66 @@ export async function startRuntimeApplication(
 	const started = Date.now();
 	const deadline = started + readyTimeoutMs;
 
+	const finish = async (
+		result: Omit<RuntimeStartResult, "durationMs" | "logs">,
+	): Promise<RuntimeStartResult> => ({
+		...result,
+		durationMs: Date.now() - started,
+		logs: await captureRuntimeLogs(provider, sandbox),
+	});
+
 	await provider.exec(sandbox, buildRuntimeLaunchCommand(command));
+
+	let lastListeners: number[] = [];
+	let detectionUnavailable: string | null = null;
 
 	for (;;) {
 		const exitCode = await readRuntimeExitCode(provider, sandbox);
 		if (exitCode !== null) {
-			const logs = await captureRuntimeLogs(provider, sandbox);
-			return {
+			return finish({
 				preview: null,
 				startup: "FAILED",
 				reason: `application process exited with code ${exitCode} before becoming ready`,
-				durationMs: Date.now() - started,
 				exitCode,
-				logs,
-			};
+				accessibility: {
+					port: null,
+					status: "not_attempted",
+					reason: `application process exited with code ${exitCode} before accessibility could be checked`,
+					url: null,
+				},
+			});
 		}
-		for (const port of ports) {
+
+		const detection = await detectListeningPorts(provider, sandbox);
+		let candidates: number[];
+		let fallbackReason: string | null = null;
+		if (detection.ports === null) {
+			detectionUnavailable = detection.reason;
+			fallbackReason = detection.reason;
+			candidates = ports;
+		} else {
+			lastListeners = detection.ports;
+			const listeningPublished = detection.ports.filter((port) =>
+				ports.includes(port),
+			);
+			if (detection.ports.length > 0 && listeningPublished.length === 0) {
+				return finish({
+					preview: null,
+					startup: "SUCCESS",
+					reason: null,
+					exitCode: null,
+					accessibility: {
+						port: detection.ports[0] ?? null,
+						status: "not_exposed",
+						reason: `listening on port(s) ${detection.ports.join(", ")}, which are not in the published preview port list (${ports.join(", ")})`,
+						url: null,
+					},
+				});
+			}
+			candidates = listeningPublished;
+		}
+
+		for (const port of candidates) {
 			let url: string;
 			try {
 				url = (await provider.exposePort(sandbox, port)).url;
@@ -88,31 +134,69 @@ export async function startRuntimeApplication(
 				continue;
 			}
 			if (await probe(url)) {
-				const logs = await captureRuntimeLogs(provider, sandbox);
-				return {
+				return finish({
 					preview: {
 						url,
 						expiresAt: new Date(Date.now() + lifetimeMs).toISOString(),
 					},
 					startup: "SUCCESS",
 					reason: null,
-					durationMs: Date.now() - started,
 					exitCode: null,
-					logs,
-				};
+					accessibility: {
+						port,
+						status: "accessible",
+						reason: fallbackReason,
+						url,
+					},
+				});
 			}
 		}
+
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) {
-			const logs = await captureRuntimeLogs(provider, sandbox);
-			return {
+			if (detectionUnavailable) {
+				return finish({
+					preview: null,
+					startup: "TIMED_OUT",
+					reason: `application did not become ready within ${readyTimeoutMs} ms`,
+					exitCode: null,
+					accessibility: {
+						port: null,
+						status: "not_attempted",
+						reason: `${detectionUnavailable}; no configured preview port responded within ${readyTimeoutMs} ms`,
+						url: null,
+					},
+				});
+			}
+			const listeningPublished = lastListeners.filter((port) =>
+				ports.includes(port),
+			);
+			if (lastListeners.length === 0) {
+				return finish({
+					preview: null,
+					startup: "TIMED_OUT",
+					reason: `application did not become ready within ${readyTimeoutMs} ms`,
+					exitCode: null,
+					accessibility: {
+						port: null,
+						status: "not_attempted",
+						reason: `no listening port was detected within ${readyTimeoutMs} ms`,
+						url: null,
+					},
+				});
+			}
+			return finish({
 				preview: null,
-				startup: "TIMED_OUT",
-				reason: `application did not become ready within ${readyTimeoutMs} ms`,
-				durationMs: Date.now() - started,
+				startup: "SUCCESS",
+				reason: null,
 				exitCode: null,
-				logs,
-			};
+				accessibility: {
+					port: listeningPublished[0] ?? null,
+					status: "not_accessible",
+					reason: `listening on port(s) ${listeningPublished.join(", ")}, but no HTTP response was received`,
+					url: null,
+				},
+			});
 		}
 		await new Promise((resolve) =>
 			setTimeout(resolve, Math.min(PROBE_INTERVAL_MS, remaining)),
