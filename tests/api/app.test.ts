@@ -423,13 +423,27 @@ describe("API", () => {
 		expect(job.report?.preview).toBeNull();
 		expect(job.report?.runtime?.startup).toBe("SUCCESS");
 		expect(job.report?.runtime?.durationMs).toEqual(expect.any(Number));
+		expect(job.report?.runtime?.ram?.kind).toBe("unavailable");
+		expect(job.report?.runtime?.cpu?.kind).toBe("unavailable");
+		expect(job.report?.runtime?.cleanup).toEqual({
+			stopped: true,
+			destroyed: true,
+			reason: null,
+		});
+		expect(
+			job.report?.logs.some((line) =>
+				line.startsWith(
+					"preview expired cleanup: runtime stopped, sandbox destroyed",
+				),
+			),
+		).toBe(true);
 		expect(provider.liveCount()).toBe(0);
 	});
 
-	it("records a runtime timeout and why when the preview does not start", async () => {
-		const { base } = await startTestApp(
+	it("records a runtime timeout, cleanup and why when the preview does not start", async () => {
+		const { base, provider } = await startTestApp(
 			{ ...npmRepo, runtimeLogs: "still starting\n" },
-			{ probe: async () => false, readyTimeoutMs: 20 },
+			{ probe: async () => false, readyTimeoutMs: 20, shutdownGraceMs: 30 },
 		);
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
@@ -452,6 +466,7 @@ describe("API", () => {
 			},
 			ram: unavailableMetric("runtime did not become ready"),
 			cpu: unavailableMetric("runtime did not become ready"),
+			cleanup: { stopped: true, destroyed: true, reason: null },
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -459,6 +474,16 @@ describe("API", () => {
 			outcome: "TIMED_OUT",
 			exitCode: null,
 		});
+		expect(
+			provider.execCalls.some((call) => call.includes("kill -TERM -")),
+		).toBe(true);
+		expect(
+			provider.execCalls.some((call) => call.includes("kill -KILL -")),
+		).toBe(false);
+		expect(report.logs).toContain(
+			"runtime cleanup: runtime stopped, sandbox destroyed",
+		);
+		expect(provider.liveCount()).toBe(0);
 	});
 
 	it("records a startup failure when the runtime process exits before ready", async () => {
@@ -490,6 +515,11 @@ describe("API", () => {
 			},
 			ram: unavailableMetric("runtime process exited before becoming ready"),
 			cpu: unavailableMetric("runtime process exited before becoming ready"),
+			cleanup: {
+				stopped: true,
+				destroyed: true,
+				reason: "runtime process was already stopped",
+			},
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -1181,6 +1211,46 @@ describe("API", () => {
 				"Docker CPU counters were not available for both samples during the runtime sampling window",
 			),
 		);
+	});
+
+	it("forces SIGKILL when the runtime ignores SIGTERM", async () => {
+		const { base, provider } = await startTestApp(
+			{ ...npmRepo, runtimeIgnoresTerm: true },
+			{ probe: async () => false, readyTimeoutMs: 20, shutdownGraceMs: 30 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.runtime?.cleanup).toEqual({
+			stopped: true,
+			destroyed: true,
+			reason: "runtime process required SIGKILL after 30 ms",
+		});
+		expect(
+			provider.execCalls.some((call) => call.includes("kill -KILL -")),
+		).toBe(true);
+		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("records cleanup failure when the runtime never stops", async () => {
+		const { base, provider } = await startTestApp(
+			{ ...npmRepo, runtimeNeverStops: true },
+			{ probe: async () => false, readyTimeoutMs: 20, shutdownGraceMs: 5 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("PARTIAL");
+		const report = await result(base, started.id);
+		expect(report.runtime?.cleanup).toEqual({
+			stopped: false,
+			destroyed: true,
+			reason: "runtime process did not stop after SIGTERM and SIGKILL",
+		});
+		expect(report.logs).toContain(
+			"runtime cleanup: runtime not stopped, sandbox destroyed (runtime process did not stop after SIGTERM and SIGKILL)",
+		);
+		expect(provider.liveCount()).toBe(0);
 	});
 
 	it("does not attempt build or runtime when Python install fails", async () => {

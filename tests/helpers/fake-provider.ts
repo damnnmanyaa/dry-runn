@@ -29,6 +29,9 @@ export interface FakeRepoOptions {
 	procNetTcp6?: string;
 	cpu?: CpuCounters | null;
 	runtimeStats?: Partial<SandboxStats>[];
+	runtimeIgnoresTerm?: boolean;
+	runtimeNeverStops?: boolean;
+	failDestroy?: boolean;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -50,6 +53,8 @@ export class FakeSandboxProvider implements SandboxProvider {
 	private activeStats: Partial<SandboxStats> = {};
 	private runtimeActivated = false;
 	private runtimeSampleIndex = 0;
+	private runtimePid: number | null = null;
+	private runtimeAlive = false;
 	private counter = 0;
 
 	constructor(private readonly options: FakeRepoOptions = {}) {}
@@ -58,6 +63,8 @@ export class FakeSandboxProvider implements SandboxProvider {
 		this.counter += 1;
 		this.runtimeActivated = false;
 		this.runtimeSampleIndex = 0;
+		this.runtimePid = null;
+		this.runtimeAlive = false;
 		const id = `fake-${this.counter}`;
 		this.live.add(id);
 		this.execCalls.push(`create ${input.repoUrl}`);
@@ -103,9 +110,38 @@ export class FakeSandboxProvider implements SandboxProvider {
 		) {
 			return ok(this.options.procNetTcp6);
 		}
-		if (command.includes(".run.pid")) {
+		if (command.includes(".run.pid") && command.includes("nohup")) {
 			this.runtimeActivated = true;
 			this.runtimeSampleIndex = 0;
+			this.runtimePid = 4000 + this.counter;
+			this.runtimeAlive =
+				this.options.runtimeExitCode === undefined ||
+				this.options.runtimeExitCode === null;
+		}
+		if (command.startsWith("cat /workspace/.run.pid")) {
+			return this.runtimePid === null
+				? {
+						exitCode: 1,
+						stdout: "",
+						stderr: "no runtime pid",
+						durationMs: 1,
+					}
+				: ok(`${this.runtimePid}\n`);
+		}
+		if (command.startsWith("awk ")) {
+			return this.runtimeAlive
+				? ok("")
+				: { exitCode: 1, stdout: "", stderr: "", durationMs: 1 };
+		}
+		if (command.includes("kill -TERM")) {
+			if (!this.options.runtimeIgnoresTerm && !this.options.runtimeNeverStops) {
+				this.runtimeAlive = false;
+			}
+			return ok("");
+		}
+		if (command.includes("kill -KILL")) {
+			if (!this.options.runtimeNeverStops) this.runtimeAlive = false;
+			return ok("");
 		}
 		if (command.includes(".run.exit")) {
 			return ok(
@@ -169,6 +205,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 	}
 
 	async destroy(sandbox: SandboxHandle): Promise<void> {
+		if (this.options.failDestroy) throw new Error("destroy failed");
 		this.live.delete(sandbox.id);
 		this.destroyed.push(sandbox.id);
 	}

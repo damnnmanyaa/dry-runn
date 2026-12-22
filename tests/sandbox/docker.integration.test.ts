@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createAnalysisEngine } from "../../src/engine/engine.js";
-import { startRuntimeApplication } from "../../src/jobs/preview.js";
+import {
+	shutdownRuntimeApplication,
+	startRuntimeApplication,
+} from "../../src/jobs/preview.js";
 import { sampleRuntimeMetrics } from "../../src/jobs/runtime-metrics.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
@@ -265,6 +268,51 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			);
 		} finally {
 			await provider.destroy(sandbox);
+		}
+	}, 60_000);
+
+	it("gracefully stops a real running server and is idempotent", async () => {
+		const provider = new DockerSandboxProvider({ publishedPorts: [3000] });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const server =
+				"console.log('shutdown-ready'); const s=require('http').createServer((q,r)=>r.end('ok')).listen(3000); process.on('SIGTERM',()=>{s.close(()=>process.exit(0)); setTimeout(()=>process.exit(0),100).unref();});";
+			const result = await startRuntimeApplication(
+				provider,
+				sandbox,
+				`node -e ${JSON.stringify(server)}`,
+				{ publishedPorts: [3000], readyTimeoutMs: 15_000 },
+			);
+			expect(result.startup).toBe("SUCCESS");
+			const url = result.preview?.url ?? "";
+			expect((await fetch(url)).status).toBe(200);
+
+			const cleanup = await shutdownRuntimeApplication(provider, sandbox, {
+				graceMs: 2_000,
+			});
+			expect(cleanup).toEqual({
+				stopped: true,
+				destroyed: true,
+				reason: null,
+			});
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			await expect(fetch(url)).rejects.toThrow();
+			await expect(provider.exec(sandbox, "true")).rejects.toThrow(
+				/unknown sandbox/,
+			);
+
+			const second = await shutdownRuntimeApplication(provider, sandbox, {
+				graceMs: 2_000,
+			});
+			expect(second).toEqual({
+				stopped: true,
+				destroyed: true,
+				reason: "sandbox was already destroyed",
+			});
+		} finally {
+			await provider.destroy(sandbox).catch(() => undefined);
 		}
 	}, 60_000);
 
