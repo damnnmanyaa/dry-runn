@@ -76,7 +76,8 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
     "logs": ["bounded runtime lines"],
     "accessibility": { "port": 3000, "status": "accessible", "reason": null, "url": "http://127.0.0.1:49153" },
     "ram": { "value": 42, "unit": "MB", "kind": "measured", "method": "sampling_1s", "caveat": "…", "limitHit": false, "reliable": true },
-    "cpu": { "value": 1.2, "unit": "%", "kind": "measured", "method": "sampling_1s", "caveat": "…" }
+    "cpu": { "value": 1.2, "unit": "%", "kind": "measured", "method": "sampling_1s", "caveat": "…" },
+    "cleanup": { "stopped": true, "destroyed": true, "reason": null }
   },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
@@ -126,7 +127,8 @@ Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/bui
 - `durationMs` — launch to ready/failure, not preview lifetime; `null` when runtime was not attempted (`NOT_SUPPORTED` / no runtime).
 - `logs` — bounded tail (last 40 lines, each clipped to 500 characters) captured from the sandbox runtime log, separate from setup `logs`. The runtime log content is not mixed into setup logs.
 - `accessibility` — F5.3 listening-port and HTTP accessibility result (see below).
-- `ram` and `cpu` — F5.4 measured runtime resources (see below). The optional `cleanup` slot remains reserved for F5.5 and omitted until then.
+- `ram` and `cpu` — F5.4 measured runtime resources (see below).
+- `cleanup` — F5.5 runtime shutdown result (see below); omitted while a preview is still active or when no runtime process was started.
 
 Existing preview behaviour is preserved: a ready app returns the loopback-only `preview` URL with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
 
@@ -146,7 +148,15 @@ Startup and accessibility are separate results: `startup: "SUCCESS"` can coexist
 - If startup failed or timed out, `runtime.ram` and `runtime.cpu` are `unavailable` (`runtime did not become ready` / `runtime process exited before becoming ready`). If no runtime was started (`NOT_SUPPORTED`), both are `unavailable` (`no runtime was started`). `runtime` itself remains `null` when setup failed/unsupported.
 - `durationMs` stays launch → ready/failure; the measurement window is separate and fixed by `RUNTIME_SAMPLING`. No local runtime requirement estimate is produced.
 
-**Migration note (F5.2–F5.4):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. `runtime.accessibility` was reserved in F5.2 and populated in F5.3; `runtime.ram` and `runtime.cpu` were reserved in F5.2 and populated in F5.4 for every `runtime` object. The legacy top-level `runtimeRam` remains `null`; the measured value is `runtime.ram`. Consumers must tolerate `runtime: null` and the remaining `cleanup` reserved slot.
+**Runtime shutdown and cleanup (F5.5):** when a runtime was started and its sandbox is shut down, `runtime.cleanup` records `{ stopped, destroyed, reason }`:
+
+- Shutdown stops the runtime process group with `SIGTERM`, waits a bounded grace period (`RUNTIME_SHUTDOWN_GRACE_MS` = 5,000 ms; uncalibrated development constant, configurable for tests), escalates to `SIGKILL`, waits up to 500 ms, then destroys the sandbox. The launch uses `setsid` so the tracked PID is the process-group ID; liveness checks ignore zombies left under the container PID 1.
+- `stopped` is `true` when no live runtime process remains (stopped, already stopped, no process recorded, or sandbox already destroyed) and `false` only when the process could not be stopped after `SIGTERM` and `SIGKILL`. `destroyed` is `true` when the provider destroy resolved and `false` with a reason when it failed. `reason` is `null` on a clean stop, or explains an informational/failure outcome. Shutdown is idempotent: repeating it after destruction returns `stopped: true, destroyed: true` with an "already destroyed/stopped" reason.
+- Populated on preview expiry and on runtime cleanup paths where the sandbox is destroyed after a runtime attempt (startup `FAILED`/`TIMED_OUT`, accessibility failure/unexposed cleanup, measurement/internal errors). Omitted when no runtime process started (`NOT_SUPPORTED`), when setup failed (`runtime: null`), or while a preview is still live before expiry.
+- Preview expiry sets `preview: null`, lifecycle `EXPIRED`, preserves `runtime` logs, RAM, CPU and accessibility, and appends a bounded cleanup line (`preview expired cleanup: …`). Runtime cleanup on failure paths appends `runtime cleanup: …`. Failures are recorded on the cleanup object and log line, never reported as success.
+- This is the local development Docker lifecycle (`docs/spec.md` §6.6): it is not the final production expiry or hosted sandbox teardown policy. Orphan containers from an interrupted server run are still swept with the same force-destroy at next server start.
+
+**Migration note (F5.2–F5.5):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. `runtime.accessibility`, `runtime.ram`, `runtime.cpu` and `runtime.cleanup` were reserved in F5.2 and populated in F5.3, F5.4 and F5.5 respectively. The legacy top-level `runtimeRam` remains `null`; the measured value is `runtime.ram`. Consumers must tolerate `runtime: null` and omitted optional slots (`cleanup` before shutdown).
 
 Allowed transitions:
 
@@ -286,6 +296,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Runtime startup and logs (`runtime` object on `JobReport`: command, startup outcome, reason, duration, bounded logs) | F5.2 (implemented) | Additive field; separate startup result and runtime logs preserved; documented in §1.4–§1.5 and `docs/report-schema.md` |
 | Listening port detection and accessibility (`runtime.accessibility`, `/proc/net` listener discovery, published-port only previews) | F5.3 (implemented) | Populates reserved slot; separate startup vs accessibility; documented in §1.5 and `docs/report-schema.md` |
 | Runtime RAM and CPU measurement (`runtime.ram`, `runtime.cpu`, 1 s/2-sample window, current-memory peak, Docker CPU formula) | F5.4 (implemented) | Populates reserved slots; separate from setup RAM; documented in §1.5, `docs/report-schema.md` and `docs/ram-methodology.md` |
+| Runtime shutdown and cleanup (`runtime.cleanup`, SIGTERM grace → SIGKILL → destroy, idempotent shutdown, expiry/failure cleanup records) | F5.5 (implemented) | Populates reserved slot; logs/metrics preserved on expiry; local dev lifecycle only; documented in §1.5 and `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

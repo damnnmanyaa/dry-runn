@@ -3,9 +3,11 @@ import type { DetectionInput, SetupPlan } from "../detect/types.js";
 import type { CommandOutcome, JobOutcome } from "../jobs/lifecycle.js";
 import { boundedLogTail } from "../jobs/logs.js";
 import {
+	cleanupLogLine,
 	PREVIEW_LIFETIME_MINUTES,
 	type PreviewOptions,
 	schedulePreviewExpiry,
+	shutdownRuntimeApplication,
 	startRuntimeApplication,
 } from "../jobs/preview.js";
 import {
@@ -25,6 +27,7 @@ import type {
 	JobId,
 	JobReport,
 	RamValue,
+	RuntimeCleanup,
 	RuntimeReport,
 } from "../jobs/types.js";
 import type {
@@ -138,6 +141,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		phases: PhaseMemoryReading[];
 		oomHit: boolean;
 	} | null = null;
+	let currentRuntime: RuntimeReport | null = null;
 	let sampler: ReturnType<typeof setInterval> | undefined;
 
 	const currentPhases = (): PhaseMemoryReading[] =>
@@ -219,10 +223,28 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			phases: currentPhases(),
 			oomHit,
 		};
+		const runtime = patch.runtime ?? currentRuntime;
+		let cleanup: RuntimeCleanup | null = null;
 		if (sandbox) {
 			const handle = sandbox;
 			sandbox = undefined;
-			await provider.destroy(handle).catch(() => undefined);
+			if (runtime && runtime.startup !== "NOT_SUPPORTED") {
+				cleanup = await shutdownRuntimeApplication(provider, handle, {
+					graceMs: services.preview?.shutdownGraceMs,
+				});
+			} else {
+				await provider.destroy(handle).catch(() => undefined);
+			}
+		}
+		const reportPatch: Partial<JobReport> & { summary: string } = { ...patch };
+		if (runtime) {
+			const finalCleanup = runtime.cleanup ?? cleanup;
+			reportPatch.runtime = finalCleanup
+				? { ...runtime, cleanup: finalCleanup }
+				: runtime;
+			if (cleanup && runtime.startup !== "NOT_SUPPORTED") {
+				store.appendLog(id, cleanupLogLine("runtime cleanup", cleanup));
+			}
 		}
 		store.update(id, {
 			lifecycle: "DONE",
@@ -231,7 +253,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				...currentReport(),
 				executedCommands: steps,
 				setupRam: patch.setupRam ?? analyzeSetupRam(measurement),
-				...patch,
+				...reportPatch,
 			},
 		});
 	};
@@ -462,6 +484,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			ram,
 			cpu,
 		};
+		currentRuntime = runtime;
 		steps.push({
 			phase: "RUNNING",
 			command: previewCommand,
@@ -484,6 +507,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				id,
 				handle,
 				services.preview?.lifetimeMs ?? PREVIEW_LIFETIME_MINUTES * 60_000,
+				{ graceMs: services.preview?.shutdownGraceMs },
 			);
 		} else {
 			const reason =
@@ -508,7 +532,15 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		if (sampler) clearInterval(sampler);
 		if (sandbox) {
 			await samplePeak();
-			await provider.destroy(sandbox).catch(() => undefined);
+			const handle = sandbox;
+			sandbox = undefined;
+			if (currentRuntime && currentRuntime.startup !== "NOT_SUPPORTED") {
+				await shutdownRuntimeApplication(provider, handle, {
+					graceMs: services.preview?.shutdownGraceMs,
+				}).catch(() => undefined);
+			} else {
+				await provider.destroy(handle).catch(() => undefined);
+			}
 		}
 	}
 }

@@ -65,8 +65,8 @@ Previews are local only for now. Each preview is published on `127.0.0.1` and no
 
 - One preview at a time per job, from one container.
 - The page labels every preview as untrusted, and the sandbox gets no credentials.
-- A preview expires after 25 minutes; its sandbox is destroyed and the job moves to `EXPIRED`.
-- Leftover sandbox containers from an interrupted run are removed the next time the server starts.
+- A preview expires after 25 minutes: the runtime process group receives `SIGTERM` (bounded 5 s grace, then `SIGKILL` if needed), the sandbox is destroyed, runtime logs/metrics are preserved and cleanup is recorded; the job moves to `EXPIRED`. This local development lifecycle is not the final production policy.
+- Leftover sandbox containers from an interrupted run are removed (force-destroyed) the next time the server starts; orphan zombies inside a killed container are ignored by shutdown liveness checks and removed with the container.
 
 ## Use it from an MCP client
 
