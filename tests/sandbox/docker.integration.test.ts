@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAnalysisEngine } from "../../src/engine/engine.js";
 import { startRuntimeApplication } from "../../src/jobs/preview.js";
+import { sampleRuntimeMetrics } from "../../src/jobs/runtime-metrics.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
@@ -97,6 +98,25 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 			const response = await fetch(result.preview?.url ?? "");
 			expect(response.status).toBe(200);
 			expect(await response.text()).toBe("ok");
+			const metrics = await sampleRuntimeMetrics(provider, sandbox);
+			expect(metrics.windowMs).toBeGreaterThanOrEqual(800);
+			expect(metrics.ram).toMatchObject({
+				kind: "measured",
+				unit: "MB",
+				method: "sampling_1s",
+				limitHit: false,
+				reliable: true,
+			});
+			expect(metrics.ram.value).toBeGreaterThan(0);
+			expect(metrics.ram.caveat).toContain("startup window");
+			expect(metrics.cpu).toMatchObject({
+				kind: "measured",
+				unit: "%",
+				method: "sampling_1s",
+			});
+			expect(metrics.cpu.value).toBeGreaterThanOrEqual(0);
+			expect(metrics.cpu.value).toBeLessThanOrEqual(100);
+			expect(metrics.cpu.caveat).toContain("CPU delta / wall delta");
 		} finally {
 			await provider.destroy(sandbox);
 		}

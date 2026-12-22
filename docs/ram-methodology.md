@@ -9,7 +9,7 @@ This document explains how Dry-runn measures setup memory in the sandbox and tur
 ## Scope
 
 - Covers **setup RAM**: cloning, dependency installation and build.
-- Runtime RAM and runtime CPU are separate fields and are not measured yet (planned for F5.4); runtime memory is never folded into setup RAM.
+- Runtime RAM and runtime CPU are separate measured fields (F5.4, over a bounded startup window after the app becomes ready); runtime memory is never folded into setup RAM, and no local runtime requirement is estimated.
 - Applies to the development Docker provider (`DockerSandboxProvider`, one container per job). Production sandbox measurement is separate work.
 
 ## Measured versus estimated
@@ -122,6 +122,20 @@ setupRam: null
 
 In report schema v1 (`docs/report-schema.md`) this maps to `requirements.setupRam.measuredPeak`, `requirements.setupRam.localEstimate` and optional `requirements.setupRam.phases`. Runtime RAM remains its own field.
 
+## Runtime RAM and CPU (F5.4)
+
+Runtime measurement is separate from this setup estimate and only runs after application startup succeeds (`runtime.startup: "SUCCESS"`). The runner samples `provider.stats()` for a bounded startup window using the uncalibrated constant `RUNTIME_SAMPLING`:
+
+| Constant | Value | Code |
+| --- | --- | --- |
+| Runtime sampling interval | **1,000 ms** | `RUNTIME_SAMPLING.intervalMs` in `src/jobs/runtime-metrics.ts` |
+| Runtime samples | **2** (minimum two) | `RUNTIME_SAMPLING.samples` in `src/jobs/runtime-metrics.ts` |
+| Runtime calibration flag | `false` | `RUNTIME_SAMPLING.calibrated` in `src/jobs/runtime-metrics.ts` |
+
+- **Runtime RAM** is the peak of sampled **current** container memory (`memory_stats.usage`) during that window, reported as a measured `ResourceValue` in MB with `method: "sampling_1s"`. It never uses the cumulative cgroup `memory.peak` (which includes setup) and is never merged with `setupRam` or the local setup estimate. The caveat limits it to the startup window, sandbox only, and includes page cache. If the sampled peak reaches the sandbox memory limit, `limitHit: true` and `reliable: false`.
+- **Runtime CPU** is derived from Docker CPU counters when both samples expose `total_usage` and an online CPU count: `(Δcpu_usage_ns / (Δwall_ms × 1,000,000) / online_cpus) × 100`, expressed as percent of total available CPU capacity (`%`, `method: "sampling_1s"`). Missing counters, fewer than two usable samples, a counter reset or an invalid window/CPU count produce `unavailable` with a reason, never a fabricated value.
+- **Not measured:** the full 25-minute preview lifetime, runtime local requirements, and disk. When no runtime was attempted or startup failed/timed out, runtime RAM and CPU are `unavailable`.
+
 ## Caveats and limitations
 
 - **Uncalibrated.** The 1.25 margin and 512 MB allowance are initial values from D6. They have not been compared against real local setups, so the estimate must not be read as the minimum or exact RAM a laptop needs.
@@ -130,7 +144,7 @@ In report schema v1 (`docs/report-schema.md`) this maps to `requirements.setupRa
 - **Page cache and child processes are included.** cgroup `memory.peak` is a cgroup high-water mark; it includes child processes and cached file pages charged to the container, which may not all be resident pressure on a local machine.
 - **Sub-second spikes.** The `sampling_1s` fallback can miss short spikes between samples; `cgroup_v2_memory_peak` avoids that for the overall peak where the kernel supports it.
 - **Per-phase precision.** Per-phase peaks use sampled current usage when exposed, so they share the sampling limitation; when reusing cumulative `memory.peak`, they reflect the peak observed during that phase rather than an isolated phase high-water mark.
-- **Setup only.** Runtime memory, CPU and disk are not part of this estimate and are not measured yet. Disk and CPU are reported as unavailable.
+- **Setup vs runtime.** This estimate covers setup only. Runtime memory and CPU are measured separately by the F5.4 startup-window sampling below and are never folded into setup RAM or the local setup estimate. Disk remains unavailable. Runtime RAM is a sandbox observation, not a calibrated local runtime requirement.
 - **Root-level setup.** Workspace repositories run root install/build commands; nested package setup is not measured.
 - **Small sample.** Only a few repositories have been run while building the setup path; no success rate or accuracy claim is made.
 
@@ -149,5 +163,5 @@ The goal is to replace the provisional margin and allowance with values supporte
 
 - `docs/spec.md` §8.1–§8.2 — requirements.
 - `docs/decisions.md` D6 — accepted decision for measuring setup RAM and reporting runtime RAM separately.
-- `docs/api.md` §1.4–§1.5 — `JobReport.setupRam` fields and migration note.
+- `docs/api.md` §1.4–§1.5 — `JobReport.setupRam` and `runtime.ram` / `runtime.cpu` fields and migration notes.
 - `docs/report-schema.md` — resource value contract (`kind`, `method`, `caveat`, `limitHit`, `reliable`, `phases`).

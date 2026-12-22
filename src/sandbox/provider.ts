@@ -19,11 +19,17 @@ export interface ExecResult {
 	durationMs: number;
 }
 
+export interface CpuCounters {
+	totalUsageNanos: number;
+	onlineCpus: number;
+}
+
 export interface SandboxStats {
 	peakMemoryBytes: number | null;
 	method?: MemoryMeasurementMethod | null;
 	currentMemoryBytes?: number | null;
 	memoryLimitBytes?: number | null;
+	cpu?: CpuCounters | null;
 }
 
 export type MemoryMeasurementMethod = "cgroup_v2_memory_peak" | "sampling_1s";

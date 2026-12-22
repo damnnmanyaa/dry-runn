@@ -352,10 +352,6 @@ function buildReportView(report, job) {
 }
 
 function viewFromJobReport(report, job) {
-	const ramText = (ram, reason) =>
-		ram
-			? `${ram.value} ${ram.unit} — ${ram.method}. ${ram.caveat}`
-			: `${UNAVAILABLE}: ${reason}`;
 	const hasCommands = report.detectedCommands.length > 0;
 	const sections = [
 		{
@@ -408,12 +404,19 @@ function viewFromJobReport(report, job) {
 						["Per-phase sandbox peaks", formatPhasePeaks(report.setupRam)],
 						[
 							"Runtime RAM",
-							ramText(
-								report.runtimeRam,
-								"runtime is not measured yet (planned for Epic 5)",
+							formatRuntimeResource(
+								report.runtime?.ram,
+								"runtime was not measured",
 							),
 						],
-						["Disk and CPU", `${UNAVAILABLE}: not measured.`],
+						[
+							"Runtime CPU",
+							formatRuntimeResource(
+								report.runtime?.cpu,
+								"runtime was not measured",
+							),
+						],
+						["Disk", `${UNAVAILABLE}: not measured.`],
 					],
 				},
 			],
@@ -617,6 +620,7 @@ function viewFromV1(report, job) {
 								: `${UNAVAILABLE}: no install or build phase was measured`,
 						],
 						["Runtime RAM", resource(report.requirements.runtimeRam)],
+						["Runtime CPU", resource(report.requirements.runtimeCpu)],
 					],
 				},
 			],
@@ -1137,6 +1141,18 @@ function formatRuntimeStartup(runtime) {
 			: ` (${runtime.durationMs} ms)`;
 	const reason = runtime.reason ? ` — ${runtime.reason}` : "";
 	return `${normalizeOutcome(runtime.startup)}${duration}${reason}`;
+}
+
+function formatRuntimeResource(value, fallback) {
+	if (!value) return `${UNAVAILABLE}: ${fallback}`;
+	if (value.kind === "unavailable" || value.value === null) {
+		return `${UNAVAILABLE}: ${value.caveat || fallback}`;
+	}
+	const warning =
+		value.limitHit || value.reliable === false
+			? ", not reliable — memory limit hit"
+			: "";
+	return `${value.value} ${value.unit} (${value.kind}${warning}) — ${value.method}. ${value.caveat}`;
 }
 
 function formatAccessibility(runtime) {
