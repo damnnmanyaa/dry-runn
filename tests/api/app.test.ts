@@ -77,6 +77,14 @@ function procNet(...ports: number[]): string {
 	);
 }
 
+const unavailableMetric = (caveat: string) => ({
+	value: null,
+	unit: "",
+	kind: "unavailable",
+	method: "",
+	caveat,
+});
+
 const PYTHON_INSTALL_REQUIREMENTS =
 	"python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt";
 const PYTHON_INSTALL_PYPROJECT =
@@ -331,6 +339,18 @@ describe("API", () => {
 			{
 				...npmRepo,
 				runtimeLogs: "runtime-ready\nlistening on 3000\n",
+				runtimeStats: [
+					{
+						currentMemoryBytes: 120 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 1_000_000_000, onlineCpus: 2 },
+					},
+					{
+						currentMemoryBytes: 140 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 2_000_000_000, onlineCpus: 2 },
+					},
+				],
 			},
 			{ probe: async () => true, lifetimeMs: 60_000 },
 		);
@@ -347,7 +367,7 @@ describe("API", () => {
 			outcome: "SUCCESS",
 			exitCode: null,
 		});
-		expect(report.runtime).toEqual({
+		expect(report.runtime).toMatchObject({
 			command: "npm start",
 			startup: "SUCCESS",
 			reason: null,
@@ -360,7 +380,27 @@ describe("API", () => {
 					"listening port detection unavailable: /proc/net/tcp could not be read",
 				url: "http://127.0.0.1:3000",
 			},
+			ram: {
+				value: 140,
+				unit: "MB",
+				kind: "measured",
+				method: "sampling_1s",
+				limitHit: false,
+				reliable: true,
+			},
 		});
+		expect(report.runtime?.ram?.caveat).toContain("startup window");
+		expect(report.runtime?.ram?.caveat).toContain("page cache");
+		expect(report.runtime?.cpu).toMatchObject({
+			unit: "%",
+			kind: "measured",
+			method: "sampling_1s",
+		});
+		expect(report.runtime?.cpu?.caveat).toContain(
+			"CPU delta / wall delta / 2 online CPUs",
+		);
+		expect(report.runtime?.cpu?.value).toBeGreaterThan(0);
+		expect(report.runtime?.cpu?.value).toBeLessThanOrEqual(100);
 		expect(report.logs).not.toContain("runtime-ready");
 		expect(provider.execCalls.some((call) => call.includes(".run.log"))).toBe(
 			true,
@@ -410,6 +450,8 @@ describe("API", () => {
 					"listening port detection unavailable: /proc/net/tcp could not be read; no configured preview port responded within 20 ms",
 				url: null,
 			},
+			ram: unavailableMetric("runtime did not become ready"),
+			cpu: unavailableMetric("runtime did not become ready"),
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -446,6 +488,8 @@ describe("API", () => {
 					"application process exited with code 7 before accessibility could be checked",
 				url: null,
 			},
+			ram: unavailableMetric("runtime process exited before becoming ready"),
+			cpu: unavailableMetric("runtime process exited before becoming ready"),
 		});
 		expect(report.executedCommands.at(-1)).toEqual({
 			phase: "RUNNING",
@@ -656,6 +700,8 @@ describe("API", () => {
 				reason: "no runtime was started",
 				url: null,
 			},
+			ram: unavailableMetric("no runtime was started"),
+			cpu: unavailableMetric("no runtime was started"),
 		});
 	});
 
@@ -833,6 +879,8 @@ describe("API", () => {
 				reason: "no runtime was started",
 				url: null,
 			},
+			ram: unavailableMetric("no runtime was started"),
+			cpu: unavailableMetric("no runtime was started"),
 		});
 		expect(report.logs).toContain("detection: no Python build step detected");
 		expect(report.setupRam?.measuredPeak).toMatchObject({
@@ -922,6 +970,12 @@ describe("API", () => {
 				reason: null,
 				url: "http://127.0.0.1:4173",
 			},
+			ram: unavailableMetric(
+				"provider did not expose current memory usage during the runtime sampling window",
+			),
+			cpu: unavailableMetric(
+				"Docker CPU counters were not available for both samples during the runtime sampling window",
+			),
 		});
 		expect(provider.exposeCalls).toEqual([4173]);
 		expect(provider.execCalls).toContain("cat /proc/net/tcp");
@@ -1005,6 +1059,128 @@ describe("API", () => {
 			outcome: "TIMED_OUT",
 			exitCode: null,
 		});
+	});
+
+	it("measures runtime RAM and CPU separately from setup RAM", async () => {
+		const { base } = await startTestApp(
+			{
+				...npmRepo,
+				peakMemoryBytes: 700 * MB,
+				peakMethod: "cgroup_v2_memory_peak",
+				runtimeStats: [
+					{
+						currentMemoryBytes: 100 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 1_000_000_000, onlineCpus: 2 },
+					},
+					{
+						currentMemoryBytes: 160 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 2_000_000_000, onlineCpus: 2 },
+					},
+				],
+			},
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.setupRam?.measuredPeak.value).toBe(700);
+		expect(report.runtime?.durationMs).toEqual(expect.any(Number));
+		expect(report.runtime?.ram).toMatchObject({
+			value: 160,
+			unit: "MB",
+			kind: "measured",
+			method: "sampling_1s",
+			limitHit: false,
+			reliable: true,
+		});
+		expect(report.runtime?.ram?.caveat).toContain("startup window");
+		expect(report.runtime?.ram?.caveat).toContain("page cache");
+		expect(report.runtime?.cpu).toMatchObject({
+			unit: "%",
+			kind: "measured",
+			method: "sampling_1s",
+		});
+		expect(report.runtime?.cpu?.caveat).toContain(
+			"CPU delta / wall delta / 2 online CPUs",
+		);
+		expect(report.runtime?.cpu?.value).toBeGreaterThan(0);
+		expect(report.runtime?.cpu?.value).toBeLessThanOrEqual(100);
+		expect(report.runtimeRam).toBeNull();
+		expect(report.setupRam?.measuredPeak.value).not.toBe(
+			report.runtime?.ram?.value,
+		);
+	});
+
+	it("flags runtime RAM when it reaches the sandbox memory limit", async () => {
+		const { base } = await startTestApp(
+			{
+				...npmRepo,
+				runtimeStats: [
+					{
+						currentMemoryBytes: 2000 * MB,
+						memoryLimitBytes: 4096 * MB,
+					},
+					{
+						currentMemoryBytes: 4096 * MB,
+						memoryLimitBytes: 4096 * MB,
+					},
+				],
+			},
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.runtime?.ram).toMatchObject({
+			value: 4096,
+			unit: "MB",
+			kind: "measured",
+			method: "sampling_1s",
+			limitHit: true,
+			reliable: false,
+		});
+		expect(report.runtime?.ram?.caveat).toContain("memory limit");
+		expect(report.runtime?.ram?.caveat).toContain(
+			"not a reliable runtime peak",
+		);
+		expect(report.runtime?.cpu).toEqual(
+			unavailableMetric(
+				"Docker CPU counters were not available for both samples during the runtime sampling window",
+			),
+		);
+	});
+
+	it("marks runtime CPU unavailable when Docker CPU counters are missing", async () => {
+		const { base } = await startTestApp(
+			{
+				...npmRepo,
+				runtimeStats: [
+					{ currentMemoryBytes: 100 * MB, cpu: null },
+					{ currentMemoryBytes: 120 * MB, cpu: null },
+				],
+			},
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const report = await result(base, started.id);
+		expect(report.runtime?.ram).toMatchObject({
+			value: 120,
+			unit: "MB",
+			kind: "measured",
+			method: "sampling_1s",
+			reliable: true,
+		});
+		expect(report.runtime?.cpu).toEqual(
+			unavailableMetric(
+				"Docker CPU counters were not available for both samples during the runtime sampling window",
+			),
+		);
 	});
 
 	it("does not attempt build or runtime when Python install fails", async () => {

@@ -1,4 +1,5 @@
 import type {
+	CpuCounters,
 	CreateSandboxInput,
 	ExecOptions,
 	ExecResult,
@@ -26,6 +27,8 @@ export interface FakeRepoOptions {
 	runtimeLogs?: string;
 	procNetTcp?: string;
 	procNetTcp6?: string;
+	cpu?: CpuCounters | null;
+	runtimeStats?: Partial<SandboxStats>[];
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -45,12 +48,16 @@ export class FakeSandboxProvider implements SandboxProvider {
 	readonly exposeCalls: number[] = [];
 	private readonly live = new Set<string>();
 	private activeStats: Partial<SandboxStats> = {};
+	private runtimeActivated = false;
+	private runtimeSampleIndex = 0;
 	private counter = 0;
 
 	constructor(private readonly options: FakeRepoOptions = {}) {}
 
 	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
 		this.counter += 1;
+		this.runtimeActivated = false;
+		this.runtimeSampleIndex = 0;
 		const id = `fake-${this.counter}`;
 		this.live.add(id);
 		this.execCalls.push(`create ${input.repoUrl}`);
@@ -96,6 +103,10 @@ export class FakeSandboxProvider implements SandboxProvider {
 		) {
 			return ok(this.options.procNetTcp6);
 		}
+		if (command.includes(".run.pid")) {
+			this.runtimeActivated = true;
+			this.runtimeSampleIndex = 0;
+		}
 		if (command.includes(".run.exit")) {
 			return ok(
 				this.options.runtimeExitCode === undefined ||
@@ -128,15 +139,25 @@ export class FakeSandboxProvider implements SandboxProvider {
 
 	async stats(): Promise<SandboxStats> {
 		const peakMemoryBytes = this.options.peakMemoryBytes ?? null;
-		return {
+		const base: SandboxStats = {
 			peakMemoryBytes,
 			method:
 				this.options.peakMethod ??
 				(peakMemoryBytes !== null ? "sampling_1s" : null),
 			currentMemoryBytes: this.options.currentMemoryBytes ?? null,
 			memoryLimitBytes: this.options.memoryLimitBytes ?? null,
+			cpu: this.options.cpu ?? null,
 			...this.activeStats,
 		};
+		if (this.runtimeActivated && this.options.runtimeStats?.length) {
+			const index = Math.min(
+				this.runtimeSampleIndex,
+				this.options.runtimeStats.length - 1,
+			);
+			this.runtimeSampleIndex += 1;
+			return { ...base, ...this.options.runtimeStats[index] };
+		}
+		return base;
 	}
 
 	async exposePort(

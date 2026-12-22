@@ -74,7 +74,9 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
     "reason": null,
     "durationMs": 1234,
     "logs": ["bounded runtime lines"],
-    "accessibility": { "port": 3000, "status": "accessible", "reason": null, "url": "http://127.0.0.1:49153" }
+    "accessibility": { "port": 3000, "status": "accessible", "reason": null, "url": "http://127.0.0.1:49153" },
+    "ram": { "value": 42, "unit": "MB", "kind": "measured", "method": "sampling_1s", "caveat": "…", "limitHit": false, "reliable": true },
+    "cpu": { "value": 1.2, "unit": "%", "kind": "measured", "method": "sampling_1s", "caveat": "…" }
   },
   "runtimeRam": null,
   "preview": { "url": "http://127.0.0.1:49153", "expiresAt": "ISO-8601" },
@@ -84,7 +86,7 @@ The three page routes serve only the files listed above. `GET /index.html` is 40
 }
 ```
 
-`description` may be `null`. `preview` is `null` unless a preview started. `runtimeRam` is currently always `null`. Setup logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters. Runtime logs are stored separately in `runtime.logs` with the same 40-line / 500-character tail bounds.
+`description` may be `null`. `preview` is `null` unless a preview started. The legacy top-level `runtimeRam` field is always `null`; measured runtime values live in `runtime.ram` and `runtime.cpu` (F5.4). Setup logs are capped at 200 lines of 2,000 characters; the runner feeds the store only the last 40 lines per command, with each line clipped to 500 characters. Runtime logs are stored separately in `runtime.logs` with the same 40-line / 500-character tail bounds.
 
 **Setup RAM (F4.4):** `setupRam` is `null` when no peak was measured. Otherwise it keeps measured and estimated values apart:
 
@@ -119,11 +121,12 @@ Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/bui
 **Runtime startup and logs (F5.2):** `runtime` is `null` unless setup succeeded — no runtime is attempted after a clone/install/build failure or for an unsupported repository. Once setup succeeds, `runtime` is:
 
 - `command` — the detected startup command (F5.1), or `null` when no command was detected.
-- `startup` — one of `SUCCESS`, `FAILED`, `TIMED_OUT`, `NOT_SUPPORTED` (spec §6.2 vocabulary). `SUCCESS` only when the application became ready and a preview was created; `FAILED` when the process exited before becoming ready (`reason` includes the exit code, and the `RUNNING` command row records that exit code); `TIMED_OUT` when readiness did not arrive within `RUNTIME_READY_TIMEOUT_MS` (default 20,000 ms; `RUNNING` row has `exitCode: null`); `NOT_SUPPORTED` when no start command exists (setup outcome remains `SUCCESS`).
+- `startup` — one of `SUCCESS`, `FAILED`, `TIMED_OUT`, `NOT_SUPPORTED` (spec §6.2 vocabulary). `SUCCESS` when the application became ready (accessibility and preview creation are reported separately; only `accessibility.status: "accessible"` creates a preview); `FAILED` when the process exited before becoming ready (`reason` includes the exit code, and the `RUNNING` command row records that exit code); `TIMED_OUT` when readiness did not arrive within `RUNTIME_READY_TIMEOUT_MS` (default 20,000 ms; `RUNNING` row has `exitCode: null`); `NOT_SUPPORTED` when no start command exists (setup outcome remains `SUCCESS`).
 - `reason` — `null` on success, otherwise an explicit explanation.
 - `durationMs` — launch to ready/failure, not preview lifetime; `null` when runtime was not attempted (`NOT_SUPPORTED` / no runtime).
 - `logs` — bounded tail (last 40 lines, each clipped to 500 characters) captured from the sandbox runtime log, separate from setup `logs`. The runtime log content is not mixed into setup logs.
-- `accessibility` — F5.3 listening-port and HTTP accessibility result (see below). Optional reserved slots `ram`, `cpu` and `cleanup` are omitted until F5.4–F5.5 populate them.
+- `accessibility` — F5.3 listening-port and HTTP accessibility result (see below).
+- `ram` and `cpu` — F5.4 measured runtime resources (see below). The optional `cleanup` slot remains reserved for F5.5 and omitted until then.
 
 Existing preview behaviour is preserved: a ready app returns the loopback-only `preview` URL with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
 
@@ -136,7 +139,14 @@ Existing preview behaviour is preserved: a ready app returns the loopback-only `
 
 Startup and accessibility are separate results: `startup: "SUCCESS"` can coexist with `accessibility.status: "not_accessible"` or `"not_exposed"`, and only `"accessible"` produces a preview URL. If `/proc/net/*` cannot be read (non-Linux or stub provider), port detection is marked unavailable, the accessibility check falls back to the configured preview ports (the reason records the fallback), and startup times out if none responds. A readable `/proc/net` with valid headers but no listeners is a valid empty detection, not an unavailable one.
 
-**Migration note (F5.2/F5.3):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. `runtime.accessibility` was reserved in F5.2 and is populated in F5.3 for every `runtime` object. Consumers must tolerate `runtime: null` and the remaining reserved optional slots.
+**Runtime RAM and CPU (F5.4):** only after runtime startup succeeds (`runtime.startup: "SUCCESS"`), the runner samples `provider.stats()` for a bounded startup window using `RUNTIME_SAMPLING`: **1,000 ms interval, 2 samples** (minimum two), `calibrated: false` (uncalibrated development constants). The window is measured after the app became ready and does not cover the preview lifetime.
+
+- `runtime.ram` — a measured `ResourceValue` (MB, `kind: "measured"`, `method: "sampling_1s"`) from the **peak current container memory** (`memory_stats.usage`) across the window. It never uses the cumulative cgroup `memory.peak`, which includes setup; setup RAM stays in `setupRam` and is never merged with runtime RAM. The caveat says the value is the startup window only, sandbox-only and includes page cache. If the sampled peak reached the sandbox memory limit, `limitHit: true` and `reliable: false` with a cap caveat.
+- `runtime.cpu` — a measured `ResourceValue` (unit `%`, `method: "sampling_1s"`) computed as `(Δcpu_total_usage / (Δwall_ms × 1,000,000) / online_cpus) × 100`, i.e. percentage of total available CPU capacity over the window. Missing CPU counters, fewer than two samples, a counter reset or an invalid window/CPU count produce `kind: "unavailable"` with a reason; no value is invented.
+- If startup failed or timed out, `runtime.ram` and `runtime.cpu` are `unavailable` (`runtime did not become ready` / `runtime process exited before becoming ready`). If no runtime was started (`NOT_SUPPORTED`), both are `unavailable` (`no runtime was started`). `runtime` itself remains `null` when setup failed/unsupported.
+- `durationMs` stays launch → ready/failure; the measurement window is separate and fixed by `RUNTIME_SAMPLING`. No local runtime requirement estimate is produced.
+
+**Migration note (F5.2–F5.4):** `runtime` is additive on `JobReport` (previously absent); it is `null` where no runtime was attempted. `runtime.accessibility` was reserved in F5.2 and populated in F5.3; `runtime.ram` and `runtime.cpu` were reserved in F5.2 and populated in F5.4 for every `runtime` object. The legacy top-level `runtimeRam` remains `null`; the measured value is `runtime.ram`. Consumers must tolerate `runtime: null` and the remaining `cleanup` reserved slot.
 
 Allowed transitions:
 
@@ -275,6 +285,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Python ecosystem setup support (`projectType: "python"`, venv install, SKIPPED build, NOT_SUPPORTED runtime) | F4.6 (implemented) | Setup-only; runtime/preview and other ecosystems remain unsupported; documented in §1.5 |
 | Runtime startup and logs (`runtime` object on `JobReport`: command, startup outcome, reason, duration, bounded logs) | F5.2 (implemented) | Additive field; separate startup result and runtime logs preserved; documented in §1.4–§1.5 and `docs/report-schema.md` |
 | Listening port detection and accessibility (`runtime.accessibility`, `/proc/net` listener discovery, published-port only previews) | F5.3 (implemented) | Populates reserved slot; separate startup vs accessibility; documented in §1.5 and `docs/report-schema.md` |
+| Runtime RAM and CPU measurement (`runtime.ram`, `runtime.cpu`, 1 s/2-sample window, current-memory peak, Docker CPU formula) | F5.4 (implemented) | Populates reserved slots; separate from setup RAM; documented in §1.5, `docs/report-schema.md` and `docs/ram-methodology.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

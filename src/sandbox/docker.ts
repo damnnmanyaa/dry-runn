@@ -157,6 +157,10 @@ export class DockerSandboxProvider implements SandboxProvider {
 		const cgroupPeak = await readCgroupMemoryPeak(container).catch(() => null);
 		const stats = (await container.stats({ stream: false })) as {
 			memory_stats?: { max_usage?: number; usage?: number };
+			cpu_stats?: {
+				cpu_usage?: { total_usage?: number; percpu_usage?: number[] };
+				online_cpus?: number;
+			};
 		};
 		const usage = stats.memory_stats?.usage;
 		const fallbackPeak = stats.memory_stats?.max_usage ?? usage ?? null;
@@ -165,11 +169,22 @@ export class DockerSandboxProvider implements SandboxProvider {
 		let method: SandboxStats["method"] = null;
 		if (cgroupPeak !== null) method = "cgroup_v2_memory_peak";
 		else if (peak !== null) method = "sampling_1s";
+		const cpuTotal = stats.cpu_stats?.cpu_usage?.total_usage;
+		const onlineCpus =
+			stats.cpu_stats?.online_cpus ??
+			stats.cpu_stats?.cpu_usage?.percpu_usage?.length;
+		const cpu =
+			typeof cpuTotal === "number" &&
+			typeof onlineCpus === "number" &&
+			onlineCpus > 0
+				? { totalUsageNanos: cpuTotal, onlineCpus }
+				: null;
 		return {
 			peakMemoryBytes: peak,
 			method,
 			currentMemoryBytes: typeof usage === "number" ? usage : null,
 			memoryLimitBytes: this.memoryBytes,
+			cpu,
 		};
 	}
 

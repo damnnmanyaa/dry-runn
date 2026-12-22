@@ -43,6 +43,7 @@ export class StubSandboxProvider implements SandboxProvider {
 			method: null,
 			currentMemoryBytes: null,
 			memoryLimitBytes: null,
+			cpu: null,
 		};
 	}
 

@@ -24,6 +24,7 @@ function fakeClient(
 		hostPort?: string;
 		hang?: boolean;
 		cgroupPeak?: number;
+		cpuStats?: { total_usage: number; online_cpus: number };
 	} = {},
 ) {
 	const recorded: Recorded = { created: [], executed: [], removed: [] };
@@ -58,7 +59,17 @@ function fakeClient(
 						inspect: async () => ({ ExitCode: options.exitCode ?? 0 }),
 					} satisfies ExecSession;
 				},
-				stats: async () => ({ memory_stats: { max_usage: 1234, usage: 100 } }),
+				stats: async () => ({
+					memory_stats: { max_usage: 1234, usage: 100 },
+					...(options.cpuStats
+						? {
+								cpu_stats: {
+									cpu_usage: { total_usage: options.cpuStats.total_usage },
+									online_cpus: options.cpuStats.online_cpus,
+								},
+							}
+						: {}),
+				}),
 				inspect: async () => ({
 					NetworkSettings: {
 						Ports: options.hostPort
@@ -181,6 +192,7 @@ describe("DockerSandboxProvider", () => {
 			method: "cgroup_v2_memory_peak",
 			currentMemoryBytes: 100,
 			memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
+			cpu: null,
 		});
 	});
 
@@ -195,6 +207,23 @@ describe("DockerSandboxProvider", () => {
 			method: "sampling_1s",
 			currentMemoryBytes: 100,
 			memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
+			cpu: null,
+		});
+	});
+
+	it("reports CPU counters when Docker exposes them", async () => {
+		const { client } = fakeClient({
+			cgroupPeak: 4321,
+			cpuStats: { total_usage: 5_000_000_000, online_cpus: 2 },
+		});
+		const provider = new DockerSandboxProvider({ client });
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		const stats = await provider.stats(sandbox);
+		expect(stats.cpu).toEqual({
+			totalUsageNanos: 5_000_000_000,
+			onlineCpus: 2,
 		});
 	});
 

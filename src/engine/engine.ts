@@ -14,12 +14,17 @@ import {
 	peakFrom,
 	SETUP_RAM,
 } from "../jobs/ram.js";
+import {
+	sampleRuntimeMetrics,
+	unavailableRuntimeMetric,
+} from "../jobs/runtime-metrics.js";
 import type { InMemoryJobStore } from "../jobs/store.js";
 import type {
 	CommandStep,
 	Job,
 	JobId,
 	JobReport,
+	RamValue,
 	RuntimeReport,
 } from "../jobs/types.js";
 import type {
@@ -411,6 +416,8 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 					reason: "no runtime was started",
 					url: null,
 				},
+				ram: unavailableRuntimeMetric("no runtime was started"),
+				cpu: unavailableRuntimeMetric("no runtime was started"),
 			};
 			await finish("SUCCESS", {
 				summary: `${successSummary(plan)} ${
@@ -431,6 +438,20 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			previewCommand,
 			services.preview,
 		);
+		let ram: RamValue;
+		let cpu: RamValue;
+		if (result.startup === "SUCCESS") {
+			const metrics = await sampleRuntimeMetrics(provider, sandbox);
+			ram = metrics.ram;
+			cpu = metrics.cpu;
+		} else {
+			const caveat =
+				result.startup === "FAILED"
+					? "runtime process exited before becoming ready"
+					: "runtime did not become ready";
+			ram = unavailableRuntimeMetric(caveat);
+			cpu = unavailableRuntimeMetric(caveat);
+		}
 		const runtime: RuntimeReport = {
 			command: previewCommand,
 			startup: result.startup,
@@ -438,6 +459,8 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			durationMs: result.durationMs,
 			logs: result.logs,
 			accessibility: result.accessibility,
+			ram,
+			cpu,
 		};
 		steps.push({
 			phase: "RUNNING",
