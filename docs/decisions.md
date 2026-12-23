@@ -197,9 +197,11 @@ This document records product and architecture decisions agreed for Dry-runn. It
 
 ## D15. Return bounded structured results and mark repo text as untrusted
 
-**Status:** Proposed
+**Status:** Accepted
 
 **Decision:** Return mostly structured fields. Mark repository-derived descriptions and other repo text as untrusted data. Cap field and log lengths, filter secrets, and keep logs in dedicated fields separate from the summary. Never mix raw logs into the summary field.
+
+**E6 LLM application:** Only validated structured report fields, bounded README/docs excerpts and already-bounded log tails may leave the host for an AI explanation call. Repository text is delimited and treated as data, never instructions. `.env` values, credentials, host paths, full source trees and raw prompts/responses containing repository excerpts are never persisted; a best-effort secret/token filter is applied before sending.
 
 **Tradeoffs:**
 
@@ -209,16 +211,21 @@ This document records product and architecture decisions agreed for Dry-runn. It
 
 ## D16. Keep LLM use narrow and bounded
 
-**Status:** Proposed
+**Status:** Accepted
 
-**Decision:** Use deterministic project detection first, inspecting known files such as `package.json`, `pom.xml`, `build.gradle`, and `Dockerfile`. Use an LLM only to summarize the README and suggest a repair after a setup step fails. Limit repair suggestions to at most three attempts. Run every suggested command inside the sandbox and record it in the result.
+**Decision:** Use deterministic project detection and sandbox execution first, inspecting known files such as `package.json`, `pom.xml`, `build.gradle`, and `Dockerfile`. Use an LLM only as an optional, read-only explanation layer on top of the deterministic report, limited to: project overview from bounded README/docs excerpts; architecture explanation grounded in E3 findings; failure or partial-run explanation grounded in recorded outcomes, reasons and bounded log tails; and developer-note suggestions clearly labelled `suggestion`. The LLM must never rewrite stack, setup commands, environment variable names, measurements or `verified` fields. Do not implement automatic repair attempts in E6; revisit a bounded, opt-in repair loop only after E7 hardening (auth, quotas, egress allowlist, hosted sandbox).
+
+Put the provider behind an internal client with a fake for tests. Default to an OpenAI-compatible endpoint with configurable base URL, model and API key; use a small/fast model class. Credentials come only from server-side environment variables, AI stays disabled by default when unconfigured, each explanation target gets one bounded call with timeout and output caps, output is strictly validated and grounded in evidence, and any failure or missing key degrades gracefully to the deterministic report with no fabricated text. The sandbox never receives model credentials or a route to the provider.
+
+**Context:** E6 owner decision narrows the earlier proposed LLM wording and resolves the difference between spec §10.3 (explanations across sections) and the earlier narrow D16 draft. E6 will deliver read-only explanations and labelled suggestions; executing model-suggested commands is deferred.
 
 **Tradeoffs:**
 
 - Deterministic detection is predictable and auditable, but has lower coverage for unusual layouts.
-- LLM summaries can make repository purpose easier to understand, but repository text is untrusted and must be treated as data, not instruction.
-- Repair suggestions may recover otherwise failed builds, but can extend runtime and introduce new commands; a strict attempt limit and sandboxing bound the impact.
-- Logging suggested commands makes the process reviewable, but requires the same secret filtering and output limits as other logs.
+- LLM summaries and explanations can make the repository easier to understand, but repository text is untrusted and must be treated as data, not instruction; provider calls add cost and egress.
+- Keeping AI read-only avoids executing model-suggested commands against hostile repositories, but failures are not repaired automatically.
+- A provider-neutral adapter and strict output validation add code, but allow deterministic-only operation and future provider swaps without changing the report contract.
+- Raw prompts/responses are not persisted and repo excerpts are bounded, which reduces accidental exposure at the cost of debugging visibility into model calls.
 
 ## D17. Limit v1 ecosystem support and report external requirements
 
