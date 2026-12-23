@@ -3,6 +3,7 @@ import { MAX_REPORT_ISSUES } from "../../../src/engine/report/issues.js";
 import { mergeRepositoryReportV1 } from "../../../src/engine/report/merge.js";
 import type { Job, JobReport } from "../../../src/jobs/types.js";
 import {
+	auditReportEvidence,
 	createEmptyReport,
 	evidence,
 	type ReportHeader,
@@ -162,6 +163,7 @@ describe("deriveReportIssues", () => {
 			),
 		) as RepositoryReportV1;
 		expect(validateReport(install)).toEqual([]);
+		expect(auditReportEvidence(install)).toEqual([]);
 		expect(
 			install.issues.map(
 				(issue) => `${issue.code}:${issue.severity}:${issue.confirmed}`,
@@ -450,10 +452,10 @@ describe("deriveReportIssues", () => {
 						evidence: [evidence("manifest", "package.json", "engines.node")],
 					},
 				],
-				notes: verified([]),
+				notes: verified([], [evidence("observation", null, "setup notes")]),
 			},
 			environment: {
-				files: verified([".env.example"]),
+				files: verified([".env.example"], [evidence("file", ".env.example")]),
 				variables: [],
 				missingRequirements: verified(
 					[
@@ -518,6 +520,7 @@ describe("deriveReportIssues", () => {
 			unsupportedJob,
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 
 		const missing = report.issues.find(
 			(issue) => issue.code === "missing_configuration",
@@ -596,6 +599,7 @@ describe("deriveReportIssues", () => {
 			),
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.completeness).toBe("complete");
 		expect(report.issues.map((issue) => issue.code)).toEqual([
 			"install_not_attempted",
@@ -626,6 +630,7 @@ describe("deriveReportIssues", () => {
 			makeJob(),
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.issues).toHaveLength(MAX_REPORT_ISSUES);
 		expect(report.issues.at(-1)?.code).toBe("issues_truncated");
 		expect(report.issues.at(-1)?.message).toContain("additional issues");

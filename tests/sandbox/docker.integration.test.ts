@@ -6,7 +6,10 @@ import {
 } from "../../src/jobs/preview.js";
 import { sampleRuntimeMetrics } from "../../src/jobs/runtime-metrics.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
-import { validateReport } from "../../src/report/schema.js";
+import {
+	auditReportEvidence,
+	validateReport,
+} from "../../src/report/schema.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
 
@@ -377,6 +380,7 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 				expect(deterministic).not.toBeNull();
 				if (deterministic) {
 					expect(validateReport(deterministic)).toEqual([]);
+					expect(auditReportEvidence(deterministic)).toEqual([]);
 					expect(deterministic.completeness).toBe("partial");
 					expect(deterministic.header.repository.url).toBe(
 						"https://github.com/pallets/click",

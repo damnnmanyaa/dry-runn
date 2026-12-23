@@ -2,7 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildDeterministicReport } from "../../../src/engine/report/deterministic.js";
-import { validateReport } from "../../../src/report/schema.js";
+import {
+	auditReportEvidence,
+	validateReport,
+} from "../../../src/report/schema.js";
 import { FakeSandboxProvider } from "../../helpers/fake-provider.js";
 
 const repoUrl = "https://github.com/owner/repo";
@@ -49,8 +52,9 @@ describe("buildDeterministicReport", () => {
 		const { report, stats } = await runBuilder(files, paths);
 
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(stats.read).toBeGreaterThan(0);
-		expect(report.schemaVersion).toBe("1.0.0");
+		expect(report.schemaVersion).toBe("1.1.0");
 		expect(report.completeness).toBe("partial");
 		expect(report.header).toMatchObject({
 			repository: {
@@ -148,6 +152,7 @@ describe("buildDeterministicReport", () => {
 		const { report } = await runBuilder(files);
 
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(report.overview.purpose.value).toBe(
 			"Demo service helps developers test repository reports.",
 		);

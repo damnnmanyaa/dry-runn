@@ -1,4 +1,9 @@
-export const REPORT_SCHEMA_VERSION = "1.0.0";
+export const REPORT_SCHEMA_VERSION = "1.1.0";
+
+export const EVIDENCE_LIMITS = {
+	pathChars: 300,
+	detailChars: 500,
+} as const;
 
 export const REPORT_LIMITS = {
 	logLines: 200,
@@ -146,6 +151,7 @@ export interface ResourceValue {
 	caveat: string;
 	limitHit?: boolean;
 	reliable?: boolean;
+	evidence?: Evidence[];
 }
 
 export interface PhaseResourceValue extends ResourceValue {
@@ -210,6 +216,7 @@ export interface ExecutionStep {
 	status: RunStatus;
 	exitCode: number | null;
 	durationMs: number | null;
+	evidence?: Evidence[];
 }
 
 export interface ExecutionSection {
@@ -406,6 +413,154 @@ export function validateReport(report: RepositoryReportV1): string[] {
 		}
 	});
 	return problems;
+}
+
+const EVIDENCE_KINDS = new Set<EvidenceKind>([
+	"file",
+	"manifest",
+	"command",
+	"observation",
+	"documentation",
+	"metadata",
+]);
+
+const SECRET_EVIDENCE_PATH =
+	/(?:^|\/)(?:\.env(?:\.(?!example|sample|template|dist)[^/]+)?|\.envrc|\.npmrc|\.netrc|\.git-credentials|id_rsa(?:\..+)?|id_ed25519(?:\..+)?|.*\.(?:pem|key|p12|pfx|keystore))$/i;
+
+export function auditReportEvidence(report: RepositoryReportV1): string[] {
+	const problems: string[] = [];
+	walkReported(report, (field, path) => {
+		const evidence = Array.isArray(field.evidence) ? field.evidence : [];
+		const note = typeof field.note === "string" ? field.note.trim() : "";
+		if (field.status === "unavailable") {
+			if (note.length === 0)
+				problems.push(`${path} is unavailable without an explanatory note`);
+		} else if (evidence.length === 0) {
+			if (!(field.status === "inferred" && note.length > 0)) {
+				problems.push(
+					`${path} is ${field.status} without evidence or an inferred note`,
+				);
+			}
+		}
+		auditEvidenceList(evidence, path, problems);
+	});
+
+	const requireEvidence = (items: Evidence[] | undefined, path: string) => {
+		const list = items ?? [];
+		if (list.length === 0) problems.push(`${path} has no evidence`);
+		auditEvidenceList(list, path, problems);
+	};
+
+	for (const [index, step] of report.execution.steps.entries()) {
+		requireEvidence(step.evidence, `report.execution.steps[${index}].evidence`);
+	}
+	const resources: [string, ResourceValue][] = [
+		[
+			"report.requirements.setupRam.measuredPeak",
+			report.requirements.setupRam.measuredPeak,
+		],
+		[
+			"report.requirements.setupRam.localEstimate",
+			report.requirements.setupRam.localEstimate,
+		],
+		...(report.requirements.setupRam.phases?.map(
+			(phase, index) =>
+				[`report.requirements.setupRam.phases[${index}]`, phase] as [
+					string,
+					ResourceValue,
+				],
+		) ?? []),
+		["report.requirements.runtimeRam", report.requirements.runtimeRam],
+		["report.requirements.runtimeCpu", report.requirements.runtimeCpu],
+		["report.requirements.disk", report.requirements.disk],
+	];
+	for (const [path, resource] of resources) {
+		if (resource.kind === "unavailable") {
+			if (resource.caveat.trim().length === 0)
+				problems.push(`${path} is unavailable without a caveat`);
+			continue;
+		}
+		requireEvidence(resource.evidence, `${path}.evidence`);
+	}
+	for (const [category, technologies] of Object.entries(
+		report.stack.categories,
+	)) {
+		technologies.forEach((technology, index) => {
+			requireEvidence(
+				technology.evidence,
+				`report.stack.categories.${category}[${index}].evidence`,
+			);
+		});
+	}
+	report.setup.steps.forEach((step, index) => {
+		requireEvidence(step.evidence, `report.setup.steps[${index}].evidence`);
+	});
+	report.environment.variables.forEach((variable, index) => {
+		requireEvidence(
+			variable.evidence,
+			`report.environment.variables[${index}].evidence`,
+		);
+	});
+	report.issues.forEach((issue, index) => {
+		requireEvidence(issue.evidence, `report.issues[${index}].evidence`);
+	});
+	report.developerNotes.forEach((note, index) => {
+		requireEvidence(note.evidence, `report.developerNotes[${index}].evidence`);
+	});
+	report.aiExplanations.forEach((explanation, index) => {
+		requireEvidence(
+			explanation.evidence,
+			`report.aiExplanations[${index}].evidence`,
+		);
+	});
+	return problems;
+}
+
+function auditEvidenceList(
+	items: Evidence[],
+	path: string,
+	problems: string[],
+): void {
+	if (items.length > REPORT_LIMITS.evidencePerField) {
+		problems.push(
+			`${path} has more than ${REPORT_LIMITS.evidencePerField} evidence entries`,
+		);
+	}
+	items.forEach((item, index) => {
+		const itemPath = `${path}[${index}]`;
+		if (!EVIDENCE_KINDS.has(item.kind)) {
+			problems.push(
+				`${itemPath} has unknown evidence kind ${String(item.kind)}`,
+			);
+		}
+		if (item.path !== null) {
+			if (item.path.length > EVIDENCE_LIMITS.pathChars) {
+				problems.push(
+					`${itemPath}.path exceeds ${EVIDENCE_LIMITS.pathChars} characters`,
+				);
+			}
+			if (
+				item.path.startsWith("/") ||
+				item.path.includes("\u0000") ||
+				item.path.split("/").includes("..")
+			) {
+				problems.push(
+					`${itemPath}.path is not a safe repository-relative path`,
+				);
+			}
+			if (SECRET_EVIDENCE_PATH.test(item.path)) {
+				problems.push(`${itemPath}.path references a secret-like file`);
+			}
+		}
+		if (
+			item.detail !== null &&
+			item.detail.length > EVIDENCE_LIMITS.detailChars
+		) {
+			problems.push(
+				`${itemPath}.detail exceeds ${EVIDENCE_LIMITS.detailChars} characters`,
+			);
+		}
+	});
 }
 
 function walkReported(

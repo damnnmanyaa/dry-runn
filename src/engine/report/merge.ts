@@ -167,13 +167,26 @@ function buildExecution(
 	legacy: JobReport,
 	runtime: RuntimeReport | null,
 ): ExecutionSection {
-	const steps: ExecutionStep[] = legacy.executedCommands.map((step) => ({
-		phase: step.phase,
-		command: step.command,
-		status: RUN_STATUS[step.outcome],
-		exitCode: step.exitCode,
-		durationMs: null,
-	}));
+	const steps: ExecutionStep[] = legacy.executedCommands.map((step) => {
+		const status = RUN_STATUS[step.outcome];
+		const detail = `${step.command} (${status.replace("_", " ").toUpperCase()}${step.exitCode === null ? "" : `, exit ${step.exitCode}`})`;
+		return {
+			phase: step.phase,
+			command: step.command,
+			status,
+			exitCode: step.exitCode,
+			durationMs: null,
+			evidence: [
+				evidence(
+					status === "success" || status === "failed" || status === "timed_out"
+						? "command"
+						: "observation",
+					null,
+					detail,
+				),
+			],
+		};
+	});
 	const startup = runtimeStatus(legacy.executedCommands, runtime);
 	const accessibility = accessibilityResult(runtime);
 	const durationMs: Reported<number> =
@@ -262,27 +275,41 @@ function mergeRequirements(
 ): SystemRequirements {
 	const setup = legacy.setupRam;
 	const phases: PhaseResourceValue[] = (setup?.phases ?? []).map((phase) => ({
-		...mapRamValue(phase, "not measured"),
+		...mapRamValue(
+			phase,
+			"not measured",
+			`phase ${phase.phase} memory measured via ${phase.method || "sampling"}`,
+		),
 		phase: phase.phase === "INSTALLING" ? "installing" : "building",
 	}));
 	return {
 		...base,
 		setupRam: {
 			measuredPeak: setup
-				? mapRamValue(setup.measuredPeak, "not measured")
+				? mapRamValue(
+						setup.measuredPeak,
+						"not measured",
+						`setup peak container memory measured via ${setup.measuredPeak.method || "unknown method"}`,
+					)
 				: unavailableMeasurement("not measured"),
 			localEstimate: setup
-				? mapRamValue(setup.localEstimate, "not estimated")
+				? mapRamValue(
+						setup.localEstimate,
+						"not estimated",
+						`local setup estimate derived from measured peak (${setup.localEstimate.method || "method not recorded"})`,
+					)
 				: unavailableMeasurement("not estimated"),
 			phases,
 		},
 		runtimeRam: mapRamValue(
 			runtime?.ram,
 			runtime ? "runtime RAM was not measured" : "runtime was not attempted",
+			`runtime memory sampled over the startup window (${runtime?.ram?.method || "sampling"})`,
 		),
 		runtimeCpu: mapRamValue(
 			runtime?.cpu,
 			runtime ? "runtime CPU was not measured" : "runtime was not attempted",
+			`runtime CPU sampled from Docker counters (${runtime?.cpu?.method || "sampling"})`,
 		),
 		disk: unavailableMeasurement("disk was not measured"),
 	};
@@ -291,6 +318,7 @@ function mergeRequirements(
 function mapRamValue(
 	value: RamValue | null | undefined,
 	fallbackCaveat: string,
+	evidenceDetail: string,
 ): ResourceValue {
 	if (!value || value.kind === "unavailable" || value.value === null) {
 		return unavailableMeasurement(value?.caveat || fallbackCaveat);
@@ -301,6 +329,7 @@ function mapRamValue(
 		kind: value.kind,
 		method: value.method,
 		caveat: value.caveat,
+		evidence: [evidence("observation", null, evidenceDetail)],
 	};
 	if (value.limitHit !== undefined) result.limitHit = value.limitHit;
 	if (value.reliable !== undefined) result.reliable = value.reliable;

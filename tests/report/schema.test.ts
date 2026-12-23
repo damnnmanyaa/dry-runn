@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	auditReportEvidence,
 	createEmptyReport,
+	EVIDENCE_LIMITS,
 	estimated,
 	evidence,
 	inferred,
@@ -22,10 +24,18 @@ const header: ReportHeader = {
 		commitSha: "abc1234",
 	},
 	analyzedAt: "2026-12-10T00:00:00.000Z",
-	overall: verified("success"),
-	installation: verified("success"),
-	build: verified("success"),
-	runtime: verified("success"),
+	overall: verified("success", [
+		evidence("observation", null, "job outcome SUCCESS"),
+	]),
+	installation: verified("success", [
+		evidence("command", null, "npm ci succeeded"),
+	]),
+	build: verified("success", [
+		evidence("command", null, "npm run build succeeded"),
+	]),
+	runtime: verified("success", [
+		evidence("observation", null, "runtime startup succeeded"),
+	]),
 };
 
 function completeReport(): RepositoryReportV1 {
@@ -37,9 +47,15 @@ function completeReport(): RepositoryReportV1 {
 			purpose: verified("A small library.", [
 				evidence("documentation", "README.md"),
 			]),
-			primaryFunctionality: verified(["expose a function"]),
-			audience: inferred(["Node developers"]),
-			components: estimated(["one module"]),
+			primaryFunctionality: verified(
+				["expose a function"],
+				[evidence("documentation", "README.md")],
+			),
+			audience: inferred(
+				["Node developers"],
+				[evidence("manifest", "package.json")],
+			),
+			components: estimated(["one module"], [evidence("file", "src/index.ts")]),
 		},
 		stack: {
 			categories: {
@@ -54,7 +70,9 @@ function completeReport(): RepositoryReportV1 {
 								"devDependencies.typescript",
 							),
 						]),
-						purpose: verified("source language"),
+						purpose: verified("source language", [
+							evidence("file", "tsconfig.json"),
+						]),
 						evidence: [evidence("file", "tsconfig.json")],
 					},
 				],
@@ -62,13 +80,19 @@ function completeReport(): RepositoryReportV1 {
 		},
 		architecture: {
 			...report.architecture,
-			tree: verified({
-				name: "repo",
-				path: ".",
-				type: "directory",
-				children: [],
-			}),
-			entryPoints: verified(["src/index.ts"]),
+			tree: verified(
+				{
+					name: "repo",
+					path: ".",
+					type: "directory",
+					children: [],
+				},
+				[evidence("observation", null, "repository file listing")],
+			),
+			entryPoints: verified(
+				["src/index.ts"],
+				[evidence("manifest", "package.json", "main")],
+			),
 		},
 		requirements: {
 			...report.requirements,
@@ -79,6 +103,7 @@ function completeReport(): RepositoryReportV1 {
 					kind: "measured",
 					method: "cgroup peak",
 					caveat: "sandbox only",
+					evidence: [evidence("observation", null, "cgroup peak 210 MB")],
 				},
 				localEstimate: {
 					value: 775,
@@ -86,6 +111,7 @@ function completeReport(): RepositoryReportV1 {
 					kind: "estimated",
 					method: "peak x 1.25 + 512 MB",
 					caveat: "uncalibrated",
+					evidence: [evidence("observation", null, "derived estimate")],
 				},
 			},
 			runtimeRam: {
@@ -94,6 +120,7 @@ function completeReport(): RepositoryReportV1 {
 				kind: "measured",
 				method: "cgroup peak",
 				caveat: "after startup",
+				evidence: [evidence("observation", null, "runtime memory sample")],
 			},
 		},
 		setup: {
@@ -101,35 +128,50 @@ function completeReport(): RepositoryReportV1 {
 				{
 					order: 1,
 					title: "Install dependencies",
-					command: verified("npm ci"),
-					explanation: verified("Installs from the lockfile."),
+					command: verified("npm ci", [
+						evidence("manifest", "package-lock.json"),
+					]),
+					explanation: verified("Installs from the lockfile.", [
+						evidence("manifest", "package-lock.json"),
+					]),
 					required: true,
 					evidence: [evidence("manifest", "package-lock.json")],
 				},
 			],
-			notes: verified([]),
+			notes: verified(
+				[],
+				[evidence("observation", null, "setup extraction notes")],
+			),
 		},
 		environment: {
-			files: verified([".env.example"]),
+			files: verified([".env.example"], [evidence("file", ".env.example")]),
 			variables: [
 				{
 					name: "PORT",
-					required: verified(true),
-					purpose: inferred("listening port"),
+					required: verified(true, [evidence("file", ".env.example")]),
+					purpose: inferred("listening port", [
+						evidence("file", ".env.example"),
+					]),
 					evidence: [evidence("file", ".env.example")],
 				},
 			],
-			missingRequirements: verified([]),
+			missingRequirements: verified(
+				[],
+				[evidence("observation", null, "no missing env requirements")],
+			),
 		},
 		contribution: {
 			files: [
 				{
 					path: "LICENSE",
-					present: verified(true),
-					purpose: verified("licence text"),
+					present: verified(true, [evidence("file", "LICENSE")]),
+					purpose: verified("licence text", [evidence("file", "LICENSE")]),
 				},
 			],
-			guidance: verified(["run tests before opening a PR"]),
+			guidance: verified(
+				["run tests before opening a PR"],
+				[evidence("documentation", "CONTRIBUTING.md")],
+			),
 		},
 		execution: {
 			steps: [
@@ -139,6 +181,7 @@ function completeReport(): RepositoryReportV1 {
 					status: "success",
 					exitCode: 0,
 					durationMs: 1200,
+					evidence: [evidence("command", null, "npm ci (SUCCESS, exit 0)")],
 				},
 				{
 					phase: "BUILDING",
@@ -146,11 +189,20 @@ function completeReport(): RepositoryReportV1 {
 					status: "success",
 					exitCode: 0,
 					durationMs: 800,
+					evidence: [
+						evidence("command", null, "npm run build (SUCCESS, exit 0)"),
+					],
 				},
 			],
-			startup: verified("success"),
-			accessibility: verified(true),
-			durationMs: verified(2300),
+			startup: verified("success", [
+				evidence("observation", null, "runtime startup SUCCESS"),
+			]),
+			accessibility: verified(true, [
+				evidence("observation", null, "HTTP accessible on port 3000"),
+			]),
+			durationMs: verified(2300, [
+				evidence("observation", null, "runtime startup duration 2300 ms"),
+			]),
 			logs: {
 				lines: ["added 12 packages", "built ok"],
 				truncated: false,
@@ -175,7 +227,7 @@ function completeReport(): RepositoryReportV1 {
 			{
 				text: "Consider adding a build script.",
 				kind: "suggestion",
-				evidence: [],
+				evidence: [evidence("manifest", "package.json", "scripts")],
 			},
 		],
 		aiExplanations: [
@@ -186,10 +238,19 @@ function completeReport(): RepositoryReportV1 {
 				label: "ai_explanation",
 			},
 		],
-		preview: verified({
-			url: "http://127.0.0.1:3000",
-			expiresAt: "2026-12-10T00:25:00.000Z",
-		}),
+		preview: verified(
+			{
+				url: "http://127.0.0.1:3000",
+				expiresAt: "2026-12-10T00:25:00.000Z",
+			},
+			[
+				evidence(
+					"observation",
+					null,
+					"preview accessible at http://127.0.0.1:3000",
+				),
+			],
+		),
 	};
 }
 

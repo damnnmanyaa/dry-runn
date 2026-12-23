@@ -236,9 +236,9 @@ function buildSetup(
 			command: capReported(step.command),
 			explanation: capReported(step.explanation),
 			required: step.required,
-			evidence: capEvidence(step.evidence),
+			evidence: ensureEvidenceList(step.evidence, `setup step: ${step.title}`),
 		})),
-		notes: capReported(setup.notes),
+		notes: capReported(setup.notes, "setup extraction notes"),
 	};
 }
 
@@ -251,7 +251,10 @@ function buildEnvironment(
 			name: variable.name,
 			required: capReported(variable.required),
 			purpose: capReported(variable.purpose),
-			evidence: capEvidence(variable.evidence),
+			evidence: ensureEvidenceList(
+				variable.evidence,
+				`environment variable ${variable.name}`,
+			),
 		})),
 		missingRequirements: capReported(environment.missingRequirements),
 	};
@@ -351,7 +354,17 @@ function buildStaticRequirements(
 				}
 			: unavailable("no platform constraints detected");
 
-	return { runtimes, externalServices, platformConstraints };
+	return {
+		runtimes: capReported(runtimes, "detected runtime technologies"),
+		externalServices: capReported(
+			externalServices,
+			"setup missing requirements",
+		),
+		platformConstraints: capReported(
+			platformConstraints,
+			"setup runtime step explanations",
+		),
+	};
 }
 
 function mapStack(stack: TechnologyStack): TechnologyStack {
@@ -359,7 +372,10 @@ function mapStack(stack: TechnologyStack): TechnologyStack {
 		...technology,
 		version: capReported(technology.version),
 		purpose: capReported(technology.purpose),
-		evidence: capEvidence(technology.evidence),
+		evidence: ensureEvidenceList(
+			technology.evidence,
+			`detected ${technology.name} technology`,
+		),
 	});
 	const categories = { ...stack.categories };
 	for (const category of Object.keys(
@@ -374,25 +390,56 @@ function mapReported<T, U>(
 	field: Reported<T>,
 	mapValue: (value: T) => U,
 ): Reported<U> {
-	const capped = capEvidence(field.evidence);
 	if (field.status === "unavailable" || field.value === null) {
 		return {
 			value: null,
 			status: "unavailable",
-			evidence: capped,
+			evidence: capEvidence(field.evidence),
 			note: field.note ?? "unavailable",
 		};
 	}
-	return {
+	return capReported({
 		value: mapValue(field.value),
 		status: field.status,
-		evidence: capped,
+		evidence: field.evidence,
 		note: field.note,
-	};
+	});
 }
 
-function capReported<T>(field: Reported<T>): Reported<T> {
-	return { ...field, evidence: capEvidence(field.evidence) };
+function capReported<T>(
+	field: Reported<T>,
+	fallbackDetail = "repository analysis evidence",
+): Reported<T> {
+	const capped = capEvidence(field.evidence);
+	if (field.status === "unavailable") {
+		return {
+			...field,
+			evidence: capped,
+			note: field.note?.trim()
+				? field.note
+				: "not available from repository evidence",
+		};
+	}
+	if (
+		capped.length === 0 &&
+		!(field.status === "inferred" && field.note?.trim())
+	) {
+		return {
+			...field,
+			evidence: [evidence("observation", null, fallbackDetail)],
+		};
+	}
+	return { ...field, evidence: capped };
+}
+
+function ensureEvidenceList(
+	items: Evidence[],
+	fallbackDetail: string,
+): Evidence[] {
+	const capped = capEvidence(items);
+	return capped.length > 0
+		? capped
+		: [evidence("observation", null, fallbackDetail)];
 }
 
 function capEvidence(items: Evidence[]): Evidence[] {
