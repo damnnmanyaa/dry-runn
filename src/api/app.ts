@@ -93,7 +93,10 @@ export function createApp(deps: AppDependencies): Server {
 				const id = segments[1] ?? "";
 				const job = engine.getJob(id);
 				const report = engine.getReport(id);
-				if (job.lifecycle !== "DONE" || !report) {
+				if (
+					(job.lifecycle !== "DONE" && job.lifecycle !== "EXPIRED") ||
+					!report
+				) {
 					return send(res, 404, { error: "report not ready" });
 				}
 				return send(res, 200, report);

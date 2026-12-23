@@ -4,7 +4,7 @@
 **Module:** `src/report/schema.ts` (`REPORT_SCHEMA_VERSION = "1.0.0"`)
 **Spec:** §10.5 (structured output), §11.3 (shared report schema), sections 7.1-7.11
 
-This document defines the versioned report contract that the web app and the MCP server must share. F6.1 adds a deterministic producer for the repository-derived sections at `GET /jobs/:id/report`; F6.2 merges sandbox observations/resources and switches the read surfaces. Until then `/jobs/:id/result` continues to return the legacy `JobReport` unchanged.
+This document defines the versioned report contract that the web app and the MCP server share. F6.1 builds a deterministic base during detection and F6.2 merges sandbox observations/resources into it; both read surfaces consume `GET /jobs/:id/report`. The legacy `/jobs/:id/result` route still returns `JobReport` unchanged for compatibility.
 
 ## Why a separate model
 
@@ -117,7 +117,9 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 
 ## Deterministic producer (F6.1)
 
-`buildDeterministicReport` (`src/engine/report/deterministic.ts`) runs during `DETECTING` after clone/detection and before install/build, so it reads the checked-out repository rather than post-install artifacts. It returns a valid partial `RepositoryReportV1` (`completeness: "partial"`) stored in the job store and served at `GET /jobs/:id/report` once the job reaches `DONE`.
+`buildDeterministicReport` (`src/engine/report/deterministic.ts`) runs during `DETECTING` after clone/detection and before install/build, so it reads the checked-out repository rather than post-install artifacts. It returns a valid partial `RepositoryReportV1` stored in the job store as the deterministic base.
+
+`mergeRepositoryReportV1` (`src/engine/report/merge.ts`) merges that base with the current legacy `JobReport` at read time for `GET /jobs/:id/report` when the job is `DONE` or `EXPIRED`. It is pure over the stored job, so preview expiry and runtime cleanup become visible automatically without mutating the deterministic base. If no deterministic base exists (for example a clone failure), an empty base is created from job metadata and execution observations are merged into a valid partial failed report.
 
 **Bounded file reader (`src/engine/report/files.ts`):**
 
@@ -130,7 +132,7 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 
 | v1 field | Source |
 | --- | --- |
-| `header.repository`, `analyzedAt` | job repository metadata; execution statuses stay `unavailable` until F6.2 |
+| `header.repository`, `analyzedAt` | deterministic repository metadata/analysis time; `header.overall`, `installation`, `build`, `runtime` are merged from the job outcome and executed/runtime results (F6.2) |
 | `overview.purpose` | documentation `description` (README/index/metadata) with source basis noted; `primaryFunctionality` and `audience` are `unavailable` |
 | `overview.components` | architecture `components` |
 | `stack` | E3 technology stack detection (versions, purposes, evidence) |
@@ -143,14 +145,17 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 | `requirements.runtimes` | runtime technologies from stack (`Node.js`, `Python`, `Java`, `Go`, `Rust`, `Ruby`, `PHP`, `.NET`), `inferred`; unavailable if none |
 | `requirements.externalServices` | setup missing requirements filtered to external servers (package dependency/docker-compose evidence); note when none |
 | `requirements.platformConstraints` | "Set up the runtime" step explanations (engine/runtime pins) when present |
-| `requirements.setupRam`, `runtimeRam`, `runtimeCpu`, `disk` | `unavailable` in F6.1; merged in F6.2 |
-| `execution`, `preview`, `issues`, `developerNotes`, `aiExplanations` | empty/unavailable in F6.1; F6.2/F6.4/F6.5 own them |
+| `requirements.setupRam`, `runtimeRam`, `runtimeCpu`, `disk` | merged in F6.2 from `setupRam` (peak/estimate/phases, lower-case phase names, limit flags) and `runtime.ram`/`runtime.cpu`; `disk` stays unavailable |
+| `execution` | merged in F6.2: command steps (lower-case statuses, exit codes, `durationMs: null` until recorded), startup outcome/reason, accessibility (`accessible` → verified true; `not_accessible` → verified false; `not_exposed` → inferred false with reason; `not_attempted` → unavailable), runtime duration and combined setup+runtime logs capped at 200 lines / 2,000 chars with truncation/omission counts |
+| `preview` | verified `{url, expiresAt}` when a preview exists; `unavailable` with reason when preview failed/not attempted, or `preview expired and its sandbox was destroyed` after `EXPIRED` |
+| `completeness` | `complete` only when the deterministic base exists, job outcome is `SUCCESS`, all command statuses are `success`/`skipped`, and runtime startup + accessibility succeeded; otherwise `partial` |
+| `issues`, `developerNotes`, `aiExplanations` | still empty in F6.2; F6.4/F6.5 own them |
 
-Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder calls `validateReport` and fails loudly if the produced report is invalid. The engine stores the report separately from `JobReport` (not in `GET /jobs/:id`), and `/jobs/:id/report` returns `404 {"error":"report not ready"}` before `DONE` or when no deterministic report exists (for example a clone failure), and `404 {"error":"job not found"}` for an unknown job.
+Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder and merge result are validated with `validateReport`. The deterministic base is stored separately from `JobReport` (not in `GET /jobs/:id`). `/jobs/:id/report` returns `200 RepositoryReportV1` for `DONE` and `EXPIRED`, `404 {"error":"report not ready"}` for other lifecycles or when no legacy report exists, and `404 {"error":"job not found"}` for an unknown job. The legacy `/jobs/:id/result` still requires `DONE` and returns `404 {"error":"result not ready"}` after `EXPIRED`.
 
 ## Mapping from the current `JobReport`
 
-`JobReport` remains the live contract until E6 switches producers. Mapping for the migration:
+`JobReport` remains the response of the legacy `/jobs/:id/result` route while `/jobs/:id/report` returns the merged v1 report (implemented in `src/engine/report/merge.ts`). Mapping:
 
 | Current field | v1 location |
 | --- | --- |
@@ -176,9 +181,9 @@ Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder call
 | `preview` | `preview` |
 | `logs` | setup logs in `execution.logs.lines` with `truncated`/`omittedLineCount` |
 | `errors[]` | `issues[]` with `severity: "error"`, `confirmed: true` |
-| `summary` | not carried; it becomes derived from sections. Producers keep `JobReport.summary` until E6 |
+| `summary` | not carried; MCP derives a concise summary from `header.overall` and `overview.purpose`; legacy `JobReport.summary` remains on `/result` |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`. Since F5.2, runtime startup, duration and bounded runtime logs live in `JobReport.runtime`, separate from setup logs and from the build result; the v1 writer maps them to `execution.startup`, `execution.durationMs` and `execution.logs.lines`. Since F5.3, listening ports are read from `/proc/net/tcp*`, only published loopback preview ports are probed, and accessibility is reported separately from startup (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) with the port and reason carried to `execution.accessibility`. Since F5.4, measured runtime RAM and CPU live in `runtime.ram` / `runtime.cpu` (startup-window sampled current memory and Docker CPU counters, unavailable when not measurable), separate from `setupRam` and mapped to `requirements.runtimeRam` / `requirements.runtimeCpu`; `runtime.durationMs` maps to `execution.durationMs`. Since F5.5, shutdown records `runtime.cleanup` (`stopped`, `destroyed`, `reason`) on expiry and runtime cleanup paths; expiry preserves runtime logs/metrics, sets `preview: null` and lifecycle `EXPIRED`, and adds a bounded cleanup note; the local development expiry lifecycle is not the final production policy (§6.6).
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`. Since F5.2, runtime startup, duration and bounded runtime logs live in `JobReport.runtime`, separate from setup logs and from the build result; the v1 writer maps them to `execution.startup`, `execution.durationMs` and `execution.logs.lines`. Since F5.3, listening ports are read from `/proc/net/tcp*`, only published loopback preview ports are probed, and accessibility is reported separately from startup (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) with the port and reason carried to `execution.accessibility`. Since F5.4, measured runtime RAM and CPU live in `runtime.ram` / `runtime.cpu` (startup-window sampled current memory and Docker CPU counters, unavailable when not measurable), separate from `setupRam` and mapped to `requirements.runtimeRam` / `requirements.runtimeCpu`; `runtime.durationMs` maps to `execution.durationMs`. Since F5.5, shutdown records `runtime.cleanup` (`stopped`, `destroyed`, `reason`) on expiry and runtime cleanup paths; expiry preserves runtime logs/metrics, sets `preview: null` and lifecycle `EXPIRED`, and adds a bounded cleanup note; the local development expiry lifecycle is not the final production policy (§6.6). Since F6.2, `/jobs/:id/report` returns the deterministic base merged with current job observations/resources/preview (`complete` or `partial`), stays available after `EXPIRED` with `preview` unavailable and the cleanup note in logs, and serves failed runs including clone failures as valid partial reports; the web report screen and MCP `get_job_result` consume `/jobs/:id/report`, while `/result` remains the DONE-only legacy route.
 
 ## Out of scope in F1.2
 

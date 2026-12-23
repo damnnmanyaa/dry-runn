@@ -77,7 +77,7 @@ export function createMcpServer(
 		{
 			title: "Get a job's result",
 			description:
-				"Returns the setup report for a DONE job: repository info, detected and executed commands, setup RAM and logs.",
+				"Returns the versioned intelligence report for a DONE or EXPIRED job: repository overview, stack, architecture, setup, environment, execution and resources.",
 			inputSchema: { jobId: JOB_ID },
 			outputSchema: z.object({
 				jobId: z.string(),
@@ -87,9 +87,12 @@ export function createMcpServer(
 		},
 		async ({ jobId }) => {
 			const report = await client.getJobResult(jobId);
+			const overall = report.header.overall.value ?? "unknown";
+			const purpose = report.overview.purpose.value;
+			const summary = `Report ${report.schemaVersion} (${report.completeness}): overall ${overall}${purpose ? ` — ${purpose}` : ""}`;
 			return {
-				content: [{ type: "text", text: report.summary }],
-				structuredContent: { jobId, summary: report.summary, report },
+				content: [{ type: "text", text: summary }],
+				structuredContent: { jobId, summary, report },
 			};
 		},
 	);

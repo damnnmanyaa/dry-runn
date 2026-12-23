@@ -387,7 +387,18 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 						),
 					).toContain("Python");
 					expect(deterministic.architecture.tree.status).toBe("verified");
-					expect(deterministic.execution.steps).toEqual([]);
+					expect(
+						deterministic.execution.steps.map((step) => [
+							step.phase,
+							step.status,
+						]),
+					).toEqual([
+						["CLONING", "success"],
+						["INSTALLING", "success"],
+						["BUILDING", "skipped"],
+						["RUNNING", "not_supported"],
+					]);
+					expect(deterministic.header.overall.value).toBe("success");
 				}
 				return;
 			}

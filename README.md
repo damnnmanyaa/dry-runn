@@ -19,7 +19,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
 | HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
 | Website | Working against the API |
-| Report model | Deterministic v1 report available at `GET /jobs/:id/report` after `DONE` (partial: repository sections populated; execution/resources/issues/AI and UI/MCP migration next) |
+| Report model | Versioned v1 report at `GET /jobs/:id/report` merges deterministic repository findings with setup/runtime observations, resources and preview state; available after `DONE`/`EXPIRED` (including failed runs). Web report and MCP `get_job_result` consume it; legacy `/jobs/:id/result` remains DONE-only. Issues, developer notes and AI sections are next |
 | Repository detection | Working for npm, Yarn, pnpm, static sites and Python |
 | Python repositories | Setup only: installs from `requirements.txt` or `pyproject.toml` in a `.venv` inside the sandbox. No Python build step is attempted, and Python runtime/preview is not supported yet |
 | Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration, bounded runtime logs, detected listening port and a separate accessibility result (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) are reported; previews stay loopback-only with 25-minute expiry |
@@ -81,7 +81,7 @@ Run the API with `npm run dev`, then register this MCP server in your client:
 }
 ```
 
-The server offers `start_repo_preview` (GitHub URL in, job id out), `get_job_status` (lifecycle and outcome) and `get_job_result` (the full report). It only calls the HTTP API; all setup work stays in the service.
+The server offers `start_repo_preview` (GitHub URL in, job id out), `get_job_status` (lifecycle and outcome) and `get_job_result` (the versioned v1 report from `/jobs/:id/report`). It only calls the HTTP API; all setup work stays in the service.
 
 ## Layout
 
