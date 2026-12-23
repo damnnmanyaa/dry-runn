@@ -1,6 +1,7 @@
 import type {
 	AiExplanation,
 	AiStatusValue,
+	DeveloperNote,
 	Reported,
 } from "../report/schema.js";
 import type { CommandOutcome, JobLifecycle, JobOutcome } from "./lifecycle.js";
@@ -108,6 +109,7 @@ export interface JobReport {
 export interface AiJobResult {
 	status: Reported<AiStatusValue>;
 	explanations: AiExplanation[];
+	suggestions: DeveloperNote[];
 }
 
 export interface Job {

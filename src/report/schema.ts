@@ -10,6 +10,8 @@ export const REPORT_LIMITS = {
 	logLineChars: 2_000,
 	aiExplanations: 20,
 	aiTextChars: 4_000,
+	developerNotes: 20,
+	developerNoteChars: 500,
 	evidencePerField: 10,
 	listItems: 200,
 } as const;
@@ -393,6 +395,20 @@ export function validateReport(report: RepositoryReportV1): string[] {
 	if (report.aiExplanations.length > REPORT_LIMITS.aiExplanations) {
 		problems.push(
 			`ai explanations exceed ${REPORT_LIMITS.aiExplanations} entries`,
+		);
+	}
+	if (report.developerNotes.length > REPORT_LIMITS.developerNotes) {
+		problems.push(
+			`developer notes exceed ${REPORT_LIMITS.developerNotes} entries`,
+		);
+	}
+	if (
+		report.developerNotes.some(
+			(note) => note.text.length > REPORT_LIMITS.developerNoteChars,
+		)
+	) {
+		problems.push(
+			`developer note exceeds ${REPORT_LIMITS.developerNoteChars} characters`,
 		);
 	}
 	for (const explanation of report.aiExplanations) {

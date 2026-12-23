@@ -348,7 +348,25 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 	}, 60_000);
 
 	it("installs a real Python repository and records skipped build and runtime", async () => {
-		const llm = new FakeLlmClient((request) => groundedResponse(request));
+		const llm = new FakeLlmClient((request) => {
+			if (request.target === "notes") {
+				const line = request.user
+					.split("\n")
+					.find((row) => row.startsWith("{"));
+				const payload = JSON.parse(line ?? "{}") as {
+					evidenceCandidates: unknown[];
+				};
+				return JSON.stringify({
+					suggestions: [
+						{
+							text: "Document the recorded install command so new contributors can set up the project.",
+							evidence: payload.evidenceCandidates.slice(0, 1),
+						},
+					],
+				});
+			}
+			return groundedResponse(request);
+		});
 		const engine = createAnalysisEngine({
 			store: new InMemoryJobStore(),
 			provider: new DockerSandboxProvider(),
@@ -410,7 +428,15 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 					expect(
 						deterministic.aiExplanations.map((item) => item.section),
 					).toEqual(["overview", "architecture", "execution"]);
-					expect(llm.requests).toHaveLength(3);
+					expect(llm.requests).toHaveLength(4);
+					expect(
+						deterministic.developerNotes.some((note) => note.kind === "fact"),
+					).toBe(true);
+					const suggestions = deterministic.developerNotes.filter(
+						(note) => note.kind === "suggestion",
+					);
+					expect(suggestions).toHaveLength(1);
+					expect(suggestions[0]?.text).toContain("recorded install command");
 				}
 				return;
 			}

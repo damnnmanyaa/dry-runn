@@ -72,21 +72,7 @@ export async function generateAiExplanations(input: {
 		};
 	}
 
-	const evidenceIndex = new Set(collectReportEvidence(report).map(evidenceKey));
-	const knownCommands = new Set(
-		[
-			...report.setup.steps
-				.map((step) => step.command.value)
-				.filter((value): value is string => value !== null),
-			...report.execution.steps.map((step) => step.command),
-		].map(normalizeCommand),
-	);
-	const knownEnv = new Set(
-		report.environment.variables.map((variable) => variable.name),
-	);
-	const reportNumbers = new Set(
-		JSON.stringify(report).match(/\d+(?:\.\d+)?/g) ?? [],
-	);
+	const context = buildGroundingContext(report);
 
 	const explanations: AiExplanation[] = [];
 	const notes: string[] = [];
@@ -106,14 +92,7 @@ export async function generateAiExplanations(input: {
 			);
 			break;
 		}
-		const validated = validateResponse(raw, {
-			target: target.target,
-			report,
-			evidenceIndex,
-			knownCommands,
-			knownEnv,
-			reportNumbers,
-		});
+		const validated = validateResponse(raw, context);
 		if (!validated.ok) {
 			lastRejection = validated.reason;
 			notes.push(
@@ -335,13 +314,35 @@ function buildPrompt(
 	};
 }
 
-interface ValidationContext {
-	target: AiTarget;
+export interface GroundingContext {
 	report: RepositoryReportV1;
 	evidenceIndex: Set<string>;
 	knownCommands: Set<string>;
 	knownEnv: Set<string>;
 	reportNumbers: Set<string>;
+}
+
+export function buildGroundingContext(
+	report: RepositoryReportV1,
+): GroundingContext {
+	return {
+		report,
+		evidenceIndex: new Set(collectReportEvidence(report).map(evidenceKey)),
+		knownCommands: new Set(
+			[
+				...report.setup.steps
+					.map((step) => step.command.value)
+					.filter((value): value is string => value !== null),
+				...report.execution.steps.map((step) => step.command),
+			].map(normalizeCommand),
+		),
+		knownEnv: new Set(
+			report.environment.variables.map((variable) => variable.name),
+		),
+		reportNumbers: new Set(
+			JSON.stringify(report).match(/\d+(?:\.\d+)?/g) ?? [],
+		),
+	};
 }
 
 type ValidationResult =
@@ -350,7 +351,7 @@ type ValidationResult =
 
 function validateResponse(
 	raw: string,
-	context: ValidationContext,
+	context: GroundingContext,
 ): ValidationResult {
 	const parsed = parseJsonObject(raw);
 	if (!parsed.ok) return parsed;
@@ -371,13 +372,25 @@ function validateResponse(
 			reason: `response text exceeded ${AI_LIMITS.maxTextChars} characters`,
 		};
 	}
-	if (!Array.isArray(record.evidence)) {
+	const citedResult = validateCitedEvidence(record.evidence, context);
+	if (!citedResult.ok) return citedResult;
+
+	const textProblem = validateTextClaims(text, context);
+	if (textProblem) return { ok: false, reason: textProblem };
+	return { ok: true, text, evidence: citedResult.evidence };
+}
+
+export function validateCitedEvidence(
+	rawItems: unknown,
+	context: GroundingContext,
+): { ok: true; evidence: Evidence[] } | { ok: false; reason: string } {
+	if (!Array.isArray(rawItems)) {
 		return { ok: false, reason: "response evidence must be an array" };
 	}
-	if (record.evidence.length === 0) {
+	if (rawItems.length === 0) {
 		return { ok: false, reason: "response cited no evidence" };
 	}
-	if (record.evidence.length > AI_LIMITS.maxEvidence) {
+	if (rawItems.length > AI_LIMITS.maxEvidence) {
 		return {
 			ok: false,
 			reason: `response cited more than ${AI_LIMITS.maxEvidence} evidence entries`,
@@ -385,7 +398,7 @@ function validateResponse(
 	}
 	const cited: Evidence[] = [];
 	const seen = new Set<string>();
-	for (const item of record.evidence) {
+	for (const item of rawItems) {
 		if (typeof item !== "object" || item === null || Array.isArray(item)) {
 			return { ok: false, reason: "response evidence entry must be an object" };
 		}
@@ -431,15 +444,12 @@ function validateResponse(
 			cited.push(itemEvidence);
 		}
 	}
-
-	const textProblem = validateTextClaims(text, context);
-	if (textProblem) return { ok: false, reason: textProblem };
-	return { ok: true, text, evidence: cited };
+	return { ok: true, evidence: cited };
 }
 
-function validateTextClaims(
+export function validateTextClaims(
 	text: string,
-	context: ValidationContext,
+	context: GroundingContext,
 ): string | null {
 	for (const match of text.matchAll(/`([^`\n]+)`/g)) {
 		const token = (match[1] ?? "").trim();
@@ -536,7 +546,7 @@ function validateTextClaims(
 	return null;
 }
 
-function parseJsonObject(
+export function parseJsonObject(
 	raw: string,
 ):
 	| { ok: true; value: Record<string, unknown> }
@@ -596,7 +606,7 @@ function promptField<T>(
 	return { status: field.status, value, note: field.note };
 }
 
-function candidateEvidence(source: unknown): Evidence[] {
+export function candidateEvidence(source: unknown): Evidence[] {
 	const collected = collectEvidence(source);
 	const seen = new Set<string>();
 	const unique: Evidence[] = [];
@@ -610,7 +620,7 @@ function candidateEvidence(source: unknown): Evidence[] {
 	return unique;
 }
 
-function collectReportEvidence(report: RepositoryReportV1): Evidence[] {
+export function collectReportEvidence(report: RepositoryReportV1): Evidence[] {
 	return collectEvidence(report);
 }
 
@@ -661,7 +671,7 @@ function redactSecrets(value: string): string {
 		.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]");
 }
 
-function safeError(error: unknown): string {
+export function safeError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	return redactSecrets(message).slice(0, 200);
 }

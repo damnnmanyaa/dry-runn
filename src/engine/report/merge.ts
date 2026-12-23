@@ -27,6 +27,7 @@ import {
 	verified,
 } from "../../report/schema.js";
 import { deriveReportIssues } from "./issues.js";
+import { deriveDeveloperNotes } from "./notes.js";
 
 const RUN_STATUS: Record<CommandOutcome, RunStatus> = {
 	SUCCESS: "success",
@@ -69,6 +70,19 @@ export function mergeRepositoryReportV1(
 		preview,
 		completeness,
 	});
+	const deterministicNotes = deriveDeveloperNotes({
+		report: root,
+		header,
+		execution,
+		requirements,
+		issues,
+		preview,
+		completeness,
+	});
+	const developerNotes = [
+		...deterministicNotes,
+		...(ai?.suggestions ?? []),
+	].slice(0, REPORT_LIMITS.developerNotes);
 	return {
 		...root,
 		completeness,
@@ -77,6 +91,7 @@ export function mergeRepositoryReportV1(
 		requirements,
 		preview,
 		issues,
+		developerNotes,
 		...(ai ? { aiExplanations: ai.explanations, aiStatus: ai.status } : {}),
 	};
 }
