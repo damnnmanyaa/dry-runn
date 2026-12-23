@@ -1,4 +1,5 @@
-import type { Job, JobReport } from "../jobs/types.js";
+import type { Job } from "../jobs/types.js";
+import type { RepositoryReportV1 } from "../report/schema.js";
 
 export interface JobApiClientOptions {
 	baseUrl?: string;
@@ -38,10 +39,10 @@ export class JobApiClient {
 		return this.request<Job>("GET", `/jobs/${encodeURIComponent(jobId)}`);
 	}
 
-	async getJobResult(jobId: string): Promise<JobReport> {
-		return this.request<JobReport>(
+	async getJobResult(jobId: string): Promise<RepositoryReportV1> {
+		return this.request<RepositoryReportV1>(
 			"GET",
-			`/jobs/${encodeURIComponent(jobId)}/result`,
+			`/jobs/${encodeURIComponent(jobId)}/report`,
 		);
 	}
 

@@ -3,6 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { JobApiClient } from "../../src/mcp/api-client.js";
 import { createMcpServer } from "../../src/mcp/server.js";
+import type { RepositoryReportV1 } from "../../src/report/schema.js";
 import { startTestServer } from "../helpers/test-server.js";
 
 const npmRepo = {
@@ -75,12 +76,19 @@ describe("MCP server", () => {
 			});
 			const structured = result.structuredContent as {
 				summary: string;
-				report: { detectedCommands: string[] };
+				report: RepositoryReportV1;
 			};
-			expect(structured.summary).toContain("Setup completed");
-			expect(structured.report.detectedCommands).toContain("npm ci");
-			const content = result.content as { type: string }[];
+			expect(structured.summary).toContain("Report 1.0.0");
+			expect(structured.summary).toContain("overall success");
+			expect(structured.report.schemaVersion).toBe("1.0.0");
+			expect(structured.report.completeness).toBe("partial");
+			expect(structured.report.header.repository.name).toBe("repo");
+			expect(
+				structured.report.execution.steps.map((step) => step.command),
+			).toContain("npm ci");
+			const content = result.content as { type: string; text?: string }[];
 			expect(content[0]).toMatchObject({ type: "text" });
+			expect(content[0]?.text).toContain("Report 1.0.0");
 		} finally {
 			await close();
 		}

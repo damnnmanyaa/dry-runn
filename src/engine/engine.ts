@@ -39,6 +39,7 @@ import type {
 } from "../sandbox/provider.js";
 import { APP_VERSION } from "../version.js";
 import { buildDeterministicReport } from "./report/deterministic.js";
+import { mergeRepositoryReportV1 } from "./report/merge.js";
 
 export interface EngineDependencies {
 	store: InMemoryJobStore;
@@ -107,7 +108,8 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 			return deps.store.get(id);
 		},
 		getReport(id: JobId): RepositoryReportV1 | null {
-			return deps.store.getReportV1(id);
+			const job = deps.store.get(id);
+			return mergeRepositoryReportV1(deps.store.getReportV1(id), job);
 		},
 		async getStatus(): Promise<ServiceStatus> {
 			let sandbox: ServiceStatus["sandbox"] = "unavailable";

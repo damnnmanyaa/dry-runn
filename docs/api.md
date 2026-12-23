@@ -179,7 +179,7 @@ Recorded so they are fixed deliberately, not by accident (audit P5, P6):
 | Behaviour | Current | Contract | Owner |
 | --- | --- | --- | --- |
 | Malformed JSON body | 500 | 400 with `{"error":…}` | F1.3 contract; implementation in E4 (setup/execution hardening) is the earliest sensible slot |
-| `GET /jobs/:id/result` after `EXPIRED` | 404 "result not ready" | The report must remain retrievable while it is retained | E6, with the v1 report route |
+| `GET /jobs/:id/result` after `EXPIRED` | 404 "result not ready" | The v1 report route `/jobs/:id/report` stays retrievable after `EXPIRED` (F6.2 fixes audit P5); legacy `/result` stays DONE-only | Resolved by F6.2 (`/report`); `/result` unchanged |
 | Outcome vocabulary | Step `status` (`succeeded`/`failed`/`skipped`) and preview failure still yielding `SUCCESS` | Resolved by F4.2: command `outcome` uses spec §6.2 values; job `outcome` values unchanged; preview failure yields `PARTIAL`; mapping in §1.5 | `docs/report-schema.md` mapping table |
 
 ---
@@ -190,18 +190,18 @@ F1.2 defined `RepositoryReportV1` (`src/report/schema.ts`). Its transport route 
 
 | Method and path | Request | Success | Errors |
 | --- | --- | --- | --- |
-| `GET /jobs/:id/report` | — | 200 `RepositoryReportV1` | 404 unknown job; 404 not ready (same pattern as `/result`); 500 |
+| `GET /jobs/:id/report` | — | 200 `RepositoryReportV1` (after `DONE` or `EXPIRED`) | 404 unknown job; 404 report not ready (before terminal state); 500 |
 
 Rules:
 
 - The response always carries `schemaVersion`. A client that does not understand the major version must stop, not guess.
 - `completeness: "partial"` is a valid success; it means some stages were unsupported or failed.
 - `Runtime` and `accessibility` fields may be `unavailable`; this is not an error.
-- `/result` stays until E6 finishes the migration; both routes may return data in the interim, and `/report` is additive.
+- `/report` is the active report route for the web report screen and MCP `get_job_result` (F6.2); `/result` remains the legacy DONE-only `JobReport` route for compatibility, and both routes may return data.
 
 ## 3. Endpoints required by later Epics
 
-Each entry names the Epic that needs it. `GET /status` is implemented in F2.1 and `GET /jobs/:id/events` in F2.3; the rest are not implemented yet.
+Each entry names the Epic that needs it. `GET /status` is implemented in F2.1, `GET /jobs/:id/events` in F2.3 and `GET /jobs/:id/report` in F6.1/F6.2; the rest are not implemented yet.
 
 ### 3.1 `GET /status` — E2 (landing page status indicators) — implemented in F2.1
 
@@ -222,9 +222,9 @@ Server-Sent Events stream.
 - 404 for an unknown job; 500 only for an internal failure.
 - Reconnect support (`Last-Event-ID`) is desirable; if not implemented, the client falls back to polling `/jobs/:id` (the existing behaviour).
 
-### 3.3 `GET /jobs/:id/report` — E6 (implemented in F6.1)
+### 3.3 `GET /jobs/:id/report` — E6 (implemented in F6.1/F6.2)
 
-Defined in §2. Implemented in F6.1: returns `200 RepositoryReportV1` after `DONE` with deterministic repository sections populated and execution/resource sections `unavailable` (`completeness: "partial"`). Before `DONE` or when no deterministic report was produced (for example clone failure), returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport`. F6.2 will merge sandbox observations/resources and complete the migration.
+Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observations, resource measurements and preview state at read time. Returns `200 RepositoryReportV1` for `DONE` or `EXPIRED` (merged `complete`/`partial`; failed runs, including clone failures, are valid partial reports). After `EXPIRED`, `preview` is `unavailable` with the expiry reason and the cleanup note is in `execution.logs`; the report stays retrievable while the in-memory job exists (audit P5). Before a terminal state or when no legacy report exists, returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport` for `DONE` only (404 after `EXPIRED`). The web report screen and MCP `get_job_result` read `/report`.
 
 ### 3.4 `DELETE /jobs/:id` — E7 (cancellation, optional per D22)
 
@@ -253,7 +253,7 @@ Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
 | --- | --- | --- | --- |
 | Start a run | form submit | `start_repo_preview` | `POST /jobs` |
 | Poll progress | execution screen | `get_job_status` | `GET /jobs/:id` |
-| Read the report | report screen | `get_job_result` | `GET /jobs/:id/result` (legacy until F6.2 switches adapters); `GET /jobs/:id/report` (v1, partial deterministic in F6.1) |
+| Read the report | report screen | `get_job_result` | `GET /jobs/:id/report` (merged v1, F6.2; legacy `GET /jobs/:id/result` remains DONE-only) |
 | Cancel (future) | not planned | `cancel_job` (optional) | `DELETE /jobs/:id` (open semantics) |
 | System status | landing page | — | `GET /status` |
 
@@ -298,6 +298,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Runtime RAM and CPU measurement (`runtime.ram`, `runtime.cpu`, 1 s/2-sample window, current-memory peak, Docker CPU formula) | F5.4 (implemented) | Populates reserved slots; separate from setup RAM; documented in §1.5, `docs/report-schema.md` and `docs/ram-methodology.md` |
 | Runtime shutdown and cleanup (`runtime.cleanup`, SIGTERM grace → SIGKILL → destroy, idempotent shutdown, expiry/failure cleanup records) | F5.5 (implemented) | Populates reserved slot; logs/metrics preserved on expiry; local dev lifecycle only; documented in §1.5 and `docs/report-schema.md` |
 | Deterministic v1 report producer and `GET /jobs/:id/report` | F6.1 (implemented) | Partial report with deterministic sections; bounded repository file reader; execution/resources/issues/AI/UI migration in F6.2–F6.6; documented in `docs/report-schema.md` |
+| Merge sandbox observations/resources/preview into v1 report; web report + MCP `get_job_result` use `/jobs/:id/report`; report retained after `EXPIRED` | F6.2 (implemented) | Completes the report migration; legacy `/result` stays DONE-only; issues/notes/AI remain F6.4–F6.6; documented in `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

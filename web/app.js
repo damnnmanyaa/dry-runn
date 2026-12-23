@@ -105,7 +105,8 @@ form.addEventListener("submit", async (event) => {
 	try {
 		const done = await watchJob(job.id);
 		setStatus(done);
-		const report = done.report ?? (await fetchResult(job.id));
+		const report =
+			(await fetchReport(job.id)) ?? done.report ?? (await fetchResult(job.id));
 		if (report) renderReport(report, done);
 	} catch (error) {
 		showFormError(`${message(error)} Try again.`);
@@ -239,6 +240,12 @@ async function fallbackPoll(id) {
 		if (isTerminal(job.lifecycle)) return job;
 		await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
 	}
+}
+
+async function fetchReport(id) {
+	const res = await fetch(`/jobs/${encodeURIComponent(id)}/report`);
+	if (!res.ok) return null;
+	return res.json();
 }
 
 async function fetchResult(id) {
@@ -524,6 +531,20 @@ function reportedText(field, fallback = UNAVAILABLE) {
 	return String(field.value);
 }
 
+function formatTreeLines(entry, depth = 0, lines = []) {
+	const indent = "  ".repeat(depth);
+	lines.push(`${indent}${entry.name}${entry.type === "directory" ? "/" : ""}`);
+	for (const child of entry.children ?? []) {
+		formatTreeLines(child, depth + 1, lines);
+	}
+	return lines;
+}
+
+function reportedWithNote(field, fallback = UNAVAILABLE) {
+	const text = reportedText(field, fallback);
+	return field?.note ? `${text} — ${field.note}` : text;
+}
+
 function viewFromV1(report, job) {
 	const repo = report.header.repository;
 	const resource = (value) => {
@@ -542,42 +563,79 @@ function viewFromV1(report, job) {
 				: "";
 		return `${value.value} ${value.unit} (${value.kind})${warning}`;
 	};
-	const stackNames = Object.values(report.stack.categories)
-		.flat()
-		.map((tech) => tech.name);
+	const stackItems = Object.entries(report.stack.categories).flatMap(
+		([category, technologies]) =>
+			technologies.map((tech) => {
+				const version = reportedText(tech.version, "");
+				return `${category}: ${tech.name}${version ? ` ${version}` : ""}`;
+			}),
+	);
+	const treeLines = report.architecture.tree.value
+		? formatTreeLines(report.architecture.tree.value)
+		: [];
+	const architectureAvailable =
+		report.architecture.tree.status !== "unavailable" ||
+		report.architecture.entryPoints.status !== "unavailable" ||
+		report.architecture.importantFiles.length > 0 ||
+		report.architecture.modules.length > 0 ||
+		report.architecture.boundaries.status !== "unavailable" ||
+		report.architecture.executionFlow.status !== "unavailable";
+	const overviewAvailable = [
+		report.overview.purpose,
+		report.overview.primaryFunctionality,
+		report.overview.audience,
+		report.overview.components,
+	].some((field) => field && field.status !== "unavailable");
+	const environmentAvailable =
+		report.environment.files.status !== "unavailable" ||
+		report.environment.variables.length > 0 ||
+		report.environment.missingRequirements.status !== "unavailable";
+	const contributionAvailable =
+		report.contribution.files.length > 0 ||
+		report.contribution.guidance.status !== "unavailable";
 	const sections = [
 		{
 			id: "overview",
 			title: "Project overview",
-			available: report.overview.purpose.status !== "unavailable",
+			available: overviewAvailable,
 			reason: report.overview.purpose.note ?? "Not analysed yet.",
 			blocks: [
 				{
-					type: "text",
-					text: reportedText(
-						report.overview.purpose,
-						`${UNAVAILABLE}: not analysed yet.`,
-					),
-				},
-				{
-					type: "list",
-					items: report.overview.primaryFunctionality.value ?? [],
+					type: "definitionList",
+					items: [
+						[
+							"Purpose",
+							reportedText(
+								report.overview.purpose,
+								`${UNAVAILABLE}: not analysed yet.`,
+							),
+						],
+						[
+							"Primary functionality",
+							reportedText(report.overview.primaryFunctionality),
+						],
+						["Audience", reportedText(report.overview.audience)],
+						["Components", reportedText(report.overview.components)],
+					],
 				},
 			],
 		},
 		{
 			id: "stack",
 			title: "Technology stack",
-			available: stackNames.length > 0,
+			available: stackItems.length > 0,
 			reason: "No technologies detected.",
-			blocks: stackNames.length ? [{ type: "list", items: stackNames }] : [],
+			blocks: stackItems.length ? [{ type: "list", items: stackItems }] : [],
 		},
 		{
 			id: "architecture",
 			title: "Architecture and structure",
-			available: report.architecture.entryPoints.status !== "unavailable",
-			reason: "Not analysed yet.",
+			available: architectureAvailable,
+			reason: report.architecture.tree.note ?? "Not analysed yet.",
 			blocks: [
+				...(treeLines.length
+					? [{ type: "pre", text: treeLines.join("\n") }]
+					: []),
 				{
 					type: "definitionList",
 					items: [
@@ -588,6 +646,15 @@ function viewFromV1(report, job) {
 								.map((file) => file.path)
 								.join(", ") || UNAVAILABLE,
 						],
+						[
+							"Modules",
+							report.architecture.modules
+								.map((module) => module.path)
+								.join(", ") || UNAVAILABLE,
+						],
+						["Boundaries", reportedText(report.architecture.boundaries)],
+						["Execution flow", reportedText(report.architecture.executionFlow)],
+						["Diagram", reportedText(report.architecture.diagram)],
 					],
 				},
 			],
@@ -621,6 +688,16 @@ function viewFromV1(report, job) {
 						],
 						["Runtime RAM", resource(report.requirements.runtimeRam)],
 						["Runtime CPU", resource(report.requirements.runtimeCpu)],
+						["Disk", resource(report.requirements.disk)],
+						["Runtimes", reportedText(report.requirements.runtimes)],
+						[
+							"External services",
+							reportedText(report.requirements.externalServices),
+						],
+						[
+							"Platform constraints",
+							reportedText(report.requirements.platformConstraints),
+						],
 					],
 				},
 			],
@@ -629,15 +706,19 @@ function viewFromV1(report, job) {
 			id: "setup",
 			title: "Local setup",
 			available: report.setup.steps.length > 0,
-			reason: "No setup steps detected.",
+			reason: report.setup.notes.note ?? "No setup steps detected.",
 			blocks: report.setup.steps.length
 				? [
 						{
 							type: "list",
 							items: report.setup.steps.map(
 								(step) =>
-									`${step.order}. ${step.title}: ${reportedText(step.command, "(no command)")}`,
+									`${step.order}. ${step.title}: ${reportedText(step.command, "(no command)")}${step.explanation.value ? ` — ${step.explanation.value}` : ""}`,
 							),
+						},
+						{
+							type: "text",
+							text: `Notes: ${reportedText(report.setup.notes)}`,
 						},
 					]
 				: [],
@@ -645,41 +726,71 @@ function viewFromV1(report, job) {
 		{
 			id: "environment",
 			title: "Environment and configuration",
-			available:
-				report.environment.files.status !== "unavailable" ||
-				report.environment.variables.length > 0,
-			reason: "Not analysed yet.",
-			blocks: [
-				{
-					type: "definitionList",
-					items: [
-						["Environment files", reportedText(report.environment.files)],
-						[
-							"Variables",
-							report.environment.variables
-								.map((variable) => variable.name)
-								.join(", ") || UNAVAILABLE,
+			available: environmentAvailable,
+			reason: report.environment.files.note ?? "Not analysed yet.",
+			blocks:
+				report.environment.variables.length > 0
+					? [
+							{
+								type: "definitionList",
+								items: [
+									["Environment files", reportedText(report.environment.files)],
+									[
+										"Missing requirements",
+										reportedText(report.environment.missingRequirements),
+									],
+								],
+							},
+							{
+								type: "list",
+								items: report.environment.variables.map(
+									(variable) =>
+										`${variable.name}${variable.required.value === true ? " (required)" : ""} — ${reportedText(variable.purpose, "purpose not documented")}`,
+								),
+							},
+						]
+					: [
+							{
+								type: "definitionList",
+								items: [
+									["Environment files", reportedText(report.environment.files)],
+									["Variables", UNAVAILABLE],
+									[
+										"Missing requirements",
+										reportedText(report.environment.missingRequirements),
+									],
+								],
+							},
 						],
-					],
-				},
-			],
 		},
 		{
 			id: "contribution",
 			title: "Contribution information",
-			available: report.contribution.files.length > 0,
-			reason: "Not analysed yet.",
-			blocks: report.contribution.files.length
-				? [
-						{
-							type: "list",
-							items: report.contribution.files.map(
-								(file) =>
-									`${file.path}: ${file.present.value ? "present" : "missing"}`,
-							),
-						},
-					]
-				: [],
+			available: contributionAvailable,
+			reason: report.contribution.files.note ?? "Not analysed yet.",
+			blocks: [
+				...(report.contribution.files.length
+					? [
+							{
+								type: "list",
+								items: report.contribution.files.map(
+									(file) =>
+										`${file.path}: ${file.present.value ? "present" : "missing"} — ${reportedText(file.purpose, "purpose not documented")}`,
+								),
+							},
+						]
+					: []),
+				...(report.contribution.guidance.status !== "unavailable"
+					? [
+							{
+								type: "definitionList",
+								items: [
+									["Guidance", reportedText(report.contribution.guidance)],
+								],
+							},
+						]
+					: []),
+			],
 		},
 		{
 			id: "execution",
@@ -692,15 +803,15 @@ function viewFromV1(report, job) {
 					items: [
 						[
 							"Runtime startup",
-							reportedText(report.execution.startup, "not attempted"),
+							reportedWithNote(report.execution.startup, "not attempted"),
 						],
 						[
 							"Accessibility",
-							reportedText(report.execution.accessibility, "not attempted"),
+							reportedWithNote(report.execution.accessibility, "not attempted"),
 						],
 						[
 							"Runtime duration",
-							reportedText(report.execution.durationMs, "not measured"),
+							reportedWithNote(report.execution.durationMs, "not measured"),
 						],
 					],
 				},
@@ -755,8 +866,7 @@ function viewFromV1(report, job) {
 			repoUrl: repo.url,
 			branch: repo.defaultBranch,
 			commit: repo.commitSha,
-			projectType:
-				reportedText(report.overview.purpose) === UNAVAILABLE ? null : null,
+			projectType: null,
 			outcome: job?.outcome ?? reportedText(report.header.overall, "(pending)"),
 		},
 		sections,
@@ -768,7 +878,13 @@ function renderReport(report, job) {
 	renderReportHeader(view.header);
 	renderReportNav(view.sections);
 	renderReportSections(view.sections);
-	renderPreview(report.preview);
+	const preview =
+		report && typeof report.schemaVersion === "string"
+			? report.preview?.status === "unavailable" || !report.preview?.value
+				? null
+				: report.preview.value
+			: report.preview;
+	renderPreview(preview);
 	show(resultSection);
 }
 

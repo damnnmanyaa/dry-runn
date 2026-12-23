@@ -27,8 +27,18 @@ describe("JobApiClient", () => {
 			expect(status.outcome).toBe("SUCCESS");
 
 			const report = await client.getJobResult(job.id);
-			expect(report.summary).toContain("Setup completed");
-			expect(report.repository.projectType).toBe("node");
+			expect(report.schemaVersion).toBe("1.0.0");
+			expect(report.completeness).toBe("partial");
+			expect(report.header.repository).toMatchObject({
+				owner: "owner",
+				name: "repo",
+				url: "https://github.com/owner/repo",
+			});
+			expect(
+				report.stack.categories.package_manager.map(
+					(technology) => technology.name,
+				),
+			).toContain("npm");
 		} finally {
 			await server.close();
 		}

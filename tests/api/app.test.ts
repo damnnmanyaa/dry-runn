@@ -1330,7 +1330,7 @@ describe("API", () => {
 		);
 	});
 
-	it("returns a deterministic v1 report at /jobs/:id/report after DONE", async () => {
+	it("returns a merged v1 report at /jobs/:id/report after DONE", async () => {
 		const { base } = await startTestApp(npmRepo);
 		const started = await submit(base);
 		await waitForDone(base, started.id);
@@ -1348,17 +1348,52 @@ describe("API", () => {
 			defaultBranch: "main",
 			commitSha: "abc1234def",
 		});
-		expect(report.header.overall.status).toBe("unavailable");
+		expect(report.header.overall).toMatchObject({
+			status: "verified",
+			value: "partial",
+		});
+		expect(report.header.installation).toMatchObject({
+			status: "verified",
+			value: "success",
+		});
+		expect(report.header.build).toMatchObject({
+			status: "verified",
+			value: "success",
+		});
+		expect(report.header.runtime).toMatchObject({
+			status: "verified",
+			value: "timed_out",
+		});
 		expect(
 			report.stack.categories.package_manager.map(
 				(technology: { name: string }) => technology.name,
 			),
 		).toContain("npm");
 		expect(report.architecture.tree.status).toBe("verified");
-		expect(report.execution.steps).toEqual([]);
-		expect(report.execution.startup.status).toBe("unavailable");
+		expect(
+			report.execution.steps.map((step) => [step.phase, step.status]),
+		).toEqual([
+			["CLONING", "success"],
+			["INSTALLING", "success"],
+			["BUILDING", "success"],
+			["RUNNING", "timed_out"],
+		]);
+		expect(
+			report.execution.steps.every((step) => step.durationMs === null),
+		).toBe(true);
+		expect(report.execution.startup).toMatchObject({
+			status: "verified",
+			value: "timed_out",
+		});
+		expect(report.execution.accessibility.status).toBe("unavailable");
+		expect(report.execution.durationMs).toMatchObject({
+			status: "verified",
+			value: expect.any(Number),
+		});
+		expect(report.execution.logs.lines.length).toBeGreaterThan(0);
 		expect(report.requirements.setupRam.measuredPeak.kind).toBe("unavailable");
 		expect(report.requirements.runtimeRam.kind).toBe("unavailable");
+		expect(report.requirements.disk.kind).toBe("unavailable");
 		expect(report.preview.status).toBe("unavailable");
 		expect(report.issues).toEqual([]);
 		expect(report.developerNotes).toEqual([]);
@@ -1404,7 +1439,188 @@ describe("API", () => {
 		expect(validateReport(report)).toEqual([]);
 		expect(report.overview.purpose.value).toContain("no manifest");
 		expect(report.completeness).toBe("partial");
+		expect(report.header.overall).toMatchObject({
+			status: "verified",
+			value: "partial",
+		});
+		expect(report.execution.startup).toMatchObject({
+			status: "verified",
+			value: "not_supported",
+		});
+		expect(report.preview.status).toBe("unavailable");
+	});
+
+	it("merges setup and runtime observations and resources into a complete v1 report", async () => {
+		const { base } = await startTestApp(
+			{
+				files: {
+					"package.json": JSON.stringify({
+						scripts: { build: "tsc", start: "node server.js" },
+					}),
+					"package-lock.json": "{}",
+					"README.md": "# Demo app\n\nHelps teams inspect repositories.\n",
+				},
+				peakMemoryBytes: 200 * MB,
+				peakMethod: "cgroup_v2_memory_peak",
+				memoryLimitBytes: 4096 * MB,
+				procNetTcp: procNet(3000),
+				runtimeLogs: "runtime-ready\n",
+				runtimeStats: [
+					{
+						currentMemoryBytes: 120 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 1_000_000_000, onlineCpus: 2 },
+					},
+					{
+						currentMemoryBytes: 140 * MB,
+						memoryLimitBytes: 4096 * MB,
+						cpu: { totalUsageNanos: 2_000_000_000, onlineCpus: 2 },
+					},
+				],
+			},
+			{ probe: async () => true, lifetimeMs: 60_000 },
+		);
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("SUCCESS");
+		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(report.completeness).toBe("complete");
+		expect(report.header.overall.value).toBe("success");
+		expect(report.header.installation.value).toBe("success");
+		expect(report.header.build.value).toBe("success");
+		expect(report.header.runtime.value).toBe("success");
+		expect(report.overview.purpose.value).toContain("inspect repositories");
+		expect(
+			report.execution.steps.map((step) => [step.phase, step.status]),
+		).toEqual([
+			["CLONING", "success"],
+			["INSTALLING", "success"],
+			["BUILDING", "success"],
+			["RUNNING", "success"],
+		]);
+		expect(report.execution.startup).toMatchObject({
+			status: "verified",
+			value: "success",
+		});
+		expect(report.execution.accessibility).toMatchObject({
+			status: "verified",
+			value: true,
+		});
+		expect(report.execution.durationMs.status).toBe("verified");
+		expect(report.execution.logs.lines).toContain("runtime-ready");
+		expect(report.execution.logs.omittedLineCount).toBe(0);
+		expect(report.requirements.setupRam.measuredPeak).toMatchObject({
+			value: 200,
+			kind: "measured",
+			method: "cgroup_v2_memory_peak",
+			limitHit: false,
+			reliable: true,
+		});
+		expect(report.requirements.setupRam.localEstimate).toMatchObject({
+			value: 762,
+			kind: "estimated",
+		});
+		expect(
+			report.requirements.setupRam.phases?.map((phase) => phase.phase),
+		).toEqual(["installing", "building"]);
+		expect(report.requirements.runtimeRam).toMatchObject({
+			value: 140,
+			unit: "MB",
+			kind: "measured",
+			method: "sampling_1s",
+			limitHit: false,
+			reliable: true,
+		});
+		expect(report.requirements.runtimeCpu).toMatchObject({
+			unit: "%",
+			kind: "measured",
+			method: "sampling_1s",
+		});
+		expect(report.requirements.disk.kind).toBe("unavailable");
+		expect(report.preview).toMatchObject({
+			status: "verified",
+			value: {
+				url: "http://127.0.0.1:3000",
+				expiresAt: expect.any(String),
+			},
+		});
+		expect(report.requirements.runtimes.value).toEqual([
+			expect.stringContaining("Node.js"),
+		]);
+	});
+
+	it("maps a failed run to a valid partial v1 report", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "npm ci": 1 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("FAILED");
+		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(report.completeness).toBe("partial");
+		expect(report.header.overall).toMatchObject({
+			status: "verified",
+			value: "failed",
+		});
+		expect(report.header.installation.value).toBe("failed");
+		expect(report.header.build.status).toBe("unavailable");
+		expect(report.header.runtime.status).toBe("unavailable");
+		expect(report.execution.steps).toEqual([
+			{
+				phase: "CLONING",
+				command: "git clone --depth 1 <repo>",
+				status: "success",
+				exitCode: 0,
+				durationMs: null,
+			},
+			{
+				phase: "INSTALLING",
+				command: "npm ci",
+				status: "failed",
+				exitCode: 1,
+				durationMs: null,
+			},
+		]);
 		expect(report.execution.startup.status).toBe("unavailable");
+		expect(report.execution.accessibility.status).toBe("unavailable");
+		expect(report.preview.status).toBe("unavailable");
+	});
+
+	it("builds a valid failed v1 report when cloning fails", async () => {
+		const { base } = await startTestApp({
+			...npmRepo,
+			exitCodes: { "git clone": 128 },
+		});
+		const started = await submit(base);
+		const done = await waitForDone(base, started.id);
+		expect(done.outcome).toBe("FAILED");
+		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(report.completeness).toBe("partial");
+		expect(report.header.overall.value).toBe("failed");
+		expect(report.execution.steps).toEqual([
+			{
+				phase: "CLONING",
+				command: "git clone --depth 1 <repo>",
+				status: "failed",
+				exitCode: 128,
+				durationMs: null,
+			},
+		]);
+		expect(report.header.installation.status).toBe("unavailable");
+		expect(report.header.build.status).toBe("unavailable");
+		expect(report.header.runtime.status).toBe("unavailable");
+		expect(report.overview.purpose.status).toBe("unavailable");
+		expect(report.preview.status).toBe("unavailable");
 	});
 
 	it("reports system status with sandbox availability", async () => {
