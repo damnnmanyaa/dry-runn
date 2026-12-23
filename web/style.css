@@ -450,6 +450,19 @@ details.evidence summary {
 	flex-wrap: wrap;
 }
 
+.report-subsection {
+	margin-bottom: var(--space-3);
+}
+
+.report-subsection:last-child {
+	margin-bottom: 0;
+}
+
+.report-subsection h4 {
+	margin: 0 0 var(--space-1);
+	font-size: var(--text-base);
+}
+
 .report-reason {
 	color: var(--color-text-muted);
 	margin-bottom: 0;

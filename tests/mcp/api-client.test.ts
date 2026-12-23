@@ -27,7 +27,7 @@ describe("JobApiClient", () => {
 			expect(status.outcome).toBe("SUCCESS");
 
 			const report = await client.getJobResult(job.id);
-			expect(report.schemaVersion).toBe("1.1.0");
+			expect(report.schemaVersion).toBe("1.2.0");
 			expect(report.completeness).toBe("partial");
 			expect(report.header.repository).toMatchObject({
 				owner: "owner",

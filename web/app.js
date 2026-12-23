@@ -522,6 +522,19 @@ function viewFromJobReport(report, job) {
 	};
 }
 
+function aiExplanationHeading(section) {
+	switch (section) {
+		case "overview":
+			return "Project overview";
+		case "architecture":
+			return "Architecture";
+		case "execution":
+			return "Execution results";
+		default:
+			return section;
+	}
+}
+
 function reportedText(field, fallback = UNAVAILABLE) {
 	if (!field || field.status === "unavailable" || field.value === null)
 		return fallback;
@@ -892,23 +905,32 @@ function viewFromV1(report, job) {
 				: [{ type: "text", text: "No issues reported." }],
 		},
 		{
+			id: "ai",
+			title: "AI explanations",
+			available: report.aiExplanations.length > 0,
+			reason:
+				report.aiStatus?.note ??
+				report.aiStatus?.caveat ??
+				"AI explanations are unavailable.",
+			blocks: report.aiExplanations.length
+				? report.aiExplanations.map((item) => ({
+						type: "headedText",
+						heading: aiExplanationHeading(item.section),
+						text: item.text,
+					}))
+				: [],
+		},
+		{
 			id: "notes",
 			title: "Developer notes",
-			available:
-				report.developerNotes.length > 0 || report.aiExplanations.length > 0,
-			reason: "No notes generated.",
+			available: report.developerNotes.length > 0,
+			reason: "No developer notes generated yet.",
 			blocks: [
 				{
 					type: "list",
 					items: report.developerNotes.map(
 						(note) =>
 							`${note.kind === "suggestion" ? "Suggestion" : "Fact"}: ${note.text}`,
-					),
-				},
-				{
-					type: "list",
-					items: report.aiExplanations.map(
-						(item) => `AI explanation (${item.section}): ${item.text}`,
 					),
 				},
 			],
@@ -924,7 +946,8 @@ function viewFromV1(report, job) {
 		contribution: collectEvidence(report.contribution),
 		execution: collectEvidence(report.execution),
 		issues: collectEvidence(report.issues),
-		notes: collectEvidence([report.developerNotes, report.aiExplanations]),
+		ai: collectEvidence([report.aiStatus, report.aiExplanations]),
+		notes: collectEvidence(report.developerNotes),
 	};
 	const sections = rawSections.map((section) => ({
 		...section,
@@ -1037,6 +1060,16 @@ function renderBlock(block) {
 			const p = document.createElement("p");
 			p.textContent = block.text;
 			return p;
+		}
+		case "headedText": {
+			const wrapper = document.createElement("div");
+			wrapper.className = "report-subsection";
+			const heading = document.createElement("h4");
+			heading.textContent = block.heading;
+			const text = document.createElement("p");
+			text.textContent = block.text;
+			wrapper.append(heading, text);
+			return wrapper;
 		}
 		case "list": {
 			const list = document.createElement("ul");

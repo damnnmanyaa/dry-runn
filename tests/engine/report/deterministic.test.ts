@@ -54,7 +54,7 @@ describe("buildDeterministicReport", () => {
 		expect(validateReport(report)).toEqual([]);
 		expect(auditReportEvidence(report)).toEqual([]);
 		expect(stats.read).toBeGreaterThan(0);
-		expect(report.schemaVersion).toBe("1.1.0");
+		expect(report.schemaVersion).toBe("1.2.0");
 		expect(report.completeness).toBe("partial");
 		expect(report.header).toMatchObject({
 			repository: {

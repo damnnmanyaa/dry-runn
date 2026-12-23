@@ -38,6 +38,8 @@ import type {
 	SandboxProvider,
 } from "../sandbox/provider.js";
 import { APP_VERSION } from "../version.js";
+import type { LlmClient } from "./ai/client.js";
+import { generateAiExplanations } from "./ai/explanations.js";
 import { buildDeterministicReport } from "./report/deterministic.js";
 import { mergeRepositoryReportV1 } from "./report/merge.js";
 
@@ -46,6 +48,7 @@ export interface EngineDependencies {
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
 	preview?: PreviewOptions;
+	llm?: LlmClient | null;
 }
 
 export const STEP_TIMEOUT_MS = {
@@ -109,7 +112,11 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 		},
 		getReport(id: JobId): RepositoryReportV1 | null {
 			const job = deps.store.get(id);
-			return mergeRepositoryReportV1(deps.store.getReportV1(id), job);
+			return mergeRepositoryReportV1(
+				deps.store.getReportV1(id),
+				job,
+				deps.store.getAiResult(id),
+			);
 		},
 		async getStatus(): Promise<ServiceStatus> {
 			let sandbox: ServiceStatus["sandbox"] = "unavailable";
@@ -254,13 +261,40 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				store.appendLog(id, cleanupLogLine("runtime cleanup", cleanup));
 			}
 		}
+		const setupRam = patch.setupRam ?? analyzeSetupRam(measurement);
+		const provisionalJob: Job = {
+			...store.get(id),
+			lifecycle: "DONE",
+			outcome,
+			report: {
+				...currentReport(),
+				executedCommands: steps,
+				setupRam,
+				...reportPatch,
+			},
+		};
+		const preliminary = mergeRepositoryReportV1(
+			store.getReportV1(id),
+			provisionalJob,
+		);
+		if (preliminary) {
+			const generated = await generateAiExplanations({
+				report: preliminary,
+				llm: services.llm ?? null,
+			});
+			store.setAiResult(id, {
+				status: generated.status,
+				explanations: generated.explanations,
+			});
+			for (const note of generated.notes) store.appendLog(id, note);
+		}
 		store.update(id, {
 			lifecycle: "DONE",
 			outcome,
 			report: {
 				...currentReport(),
 				executedCommands: steps,
-				setupRam: patch.setupRam ?? analyzeSetupRam(measurement),
+				setupRam,
 				...reportPatch,
 			},
 		});
