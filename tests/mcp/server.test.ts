@@ -78,9 +78,9 @@ describe("MCP server", () => {
 				summary: string;
 				report: RepositoryReportV1;
 			};
-			expect(structured.summary).toContain("Report 1.0.0");
+			expect(structured.summary).toContain("Report 1.1.0");
 			expect(structured.summary).toContain("overall success");
-			expect(structured.report.schemaVersion).toBe("1.0.0");
+			expect(structured.report.schemaVersion).toBe("1.1.0");
 			expect(structured.report.completeness).toBe("partial");
 			expect(structured.report.header.repository.name).toBe("repo");
 			expect(
@@ -88,7 +88,7 @@ describe("MCP server", () => {
 			).toContain("npm ci");
 			const content = result.content as { type: string; text?: string }[];
 			expect(content[0]).toMatchObject({ type: "text" });
-			expect(content[0]?.text).toContain("Report 1.0.0");
+			expect(content[0]?.text).toContain("Report 1.1.0");
 		} finally {
 			await close();
 		}

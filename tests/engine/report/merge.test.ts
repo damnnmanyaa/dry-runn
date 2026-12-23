@@ -3,6 +3,7 @@ import { mergeRepositoryReportV1 } from "../../../src/engine/report/merge.js";
 import type { JobOutcome } from "../../../src/jobs/lifecycle.js";
 import type { Job, JobReport } from "../../../src/jobs/types.js";
 import {
+	auditReportEvidence,
 	createEmptyReport,
 	type RepositoryReportV1,
 	unavailable,
@@ -115,6 +116,7 @@ describe("mergeRepositoryReportV1", () => {
 				value: overall,
 			});
 			expect(validateReport(report as RepositoryReportV1)).toEqual([]);
+			expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		}
 	});
 
@@ -217,6 +219,7 @@ describe("mergeRepositoryReportV1", () => {
 		);
 		const report = mergeRepositoryReportV1(base, job) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.header.installation.value).toBe("skipped");
 		expect(report.header.build.value).toBe("failed");
 		expect(report.header.runtime.value).toBe("success");
@@ -382,6 +385,7 @@ describe("mergeRepositoryReportV1", () => {
 			),
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.execution.logs.lines).toHaveLength(200);
 		expect(report.execution.logs.omittedLineCount).toBe(40);
 		expect(report.execution.logs.truncated).toBe(true);
@@ -434,6 +438,7 @@ describe("mergeRepositoryReportV1", () => {
 			),
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.header.overall.value).toBe("success");
 		expect(report.preview).toMatchObject({
 			status: "unavailable",
@@ -473,6 +478,7 @@ describe("mergeRepositoryReportV1", () => {
 			),
 		) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report as RepositoryReportV1)).toEqual([]);
 		expect(report.completeness).toBe("partial");
 		expect(report.header.repository).toMatchObject({
 			owner: "owner",
@@ -488,6 +494,13 @@ describe("mergeRepositoryReportV1", () => {
 				status: "failed",
 				exitCode: 128,
 				durationMs: null,
+				evidence: [
+					{
+						kind: "command",
+						path: null,
+						detail: "git clone --depth 1 <repo> (FAILED, exit 128)",
+					},
+				],
 			},
 		]);
 		expect(report.overview.purpose.status).toBe("unavailable");

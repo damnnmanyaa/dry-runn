@@ -59,12 +59,15 @@ interface ResourceValue {
   caveat: string;
   limitHit?: boolean;   // F4.4: sandbox hit its memory limit
   reliable?: boolean;   // F4.4: false when limitHit (cap, not a reliable peak)
+  evidence?: Evidence[]; // F6.6: measurement evidence (required when kind !== "unavailable")
 }
 
 interface PhaseResourceValue extends ResourceValue {
   phase: "installing" | "building";
 }
 ```
+
+Execution steps also carry optional `evidence?: Evidence[]` (F6.6), populated with command evidence for executed steps and observation evidence for skipped/not-supported entries.
 
 Setup RAM keeps its two halves apart: `setupRam.measuredPeak` (measured, with the measurement method and limit flags) and `setupRam.localEstimate` (estimated). `setupRam.phases` (optional) carries per-phase measured peaks. Runtime RAM, runtime CPU and disk are separate fields.
 
@@ -86,7 +89,7 @@ Setup RAM keeps its two halves apart: `setupRam.measuredPeak` (measured, with th
 | `aiExplanations` | 10.3 | text per section, labelled `ai_explanation`, with the evidence it was grounded in |
 | `preview` | — | preview URL and expiry as `Reported`, since availability varies |
 | `completeness` | 11.3 | `complete` or `partial` |
-| `schemaVersion` | 11.3 | `1.0.0` |
+| `schemaVersion` | 11.3 | `1.1.0` |
 
 Runtime vocabulary for execution and header statuses: `success`, `failed`, `skipped`, `timed_out`, `not_supported`. Overall status: `success`, `partial`, `failed`.
 
@@ -110,7 +113,7 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 ## Versioning policy
 
 - Semantic version, `MAJOR.MINOR.PATCH`.
-- Additive, backward-compatible fields bump `MINOR`; consumers must tolerate unknown fields.
+- Additive, backward-compatible fields bump `MINOR`; consumers must tolerate unknown fields. F6.6 bumps the schema from `1.0.0` to `1.1.0` for the optional `evidence` fields on resource values and execution steps.
 - Removing or changing the meaning of a field bumps `MAJOR`; consumers must reject a major version they do not implement.
 - The version lives in the payload (`schemaVersion`), not only in the repository, so stored reports remain self-describing.
 - A change to `REPORT_SCHEMA_VERSION` requires updating this document and the tests.
@@ -159,7 +162,15 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 - Evidence: command issues cite `command` evidence; runtime/accessibility/cleanup/validation cite `observation`; requirement issues cite manifest/file/documentation evidence from E3; evidence is deduped and capped at 10 per issue.
 - Bounding: severity ordering (`error` → `warning` → `info`), deterministic stable order, capped at `MAX_REPORT_ISSUES = 50`; if more issues exist, the last entry is `issues_truncated` (info, confirmed) with the omitted count.
 
-Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder and merge result are validated with `validateReport`. The deterministic base is stored separately from `JobReport` (not in `GET /jobs/:id`). `/jobs/:id/report` returns `200 RepositoryReportV1` for `DONE` and `EXPIRED`, `404 {"error":"report not ready"}` for other lifecycles or when no legacy report exists, and `404 {"error":"job not found"}` for an unknown job. The legacy `/jobs/:id/result` still requires `DONE` and returns `404 {"error":"result not ready"}` after `EXPIRED`.
+Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder and merge result are validated with `validateReport`.
+
+**Evidence audit (F6.6):** `auditReportEvidence(report)` in `src/report/schema.ts` checks provenance beyond schema shape:
+
+- every `Reported<T>` field whose status is `verified` or `estimated` has at least one and at most 10 evidence entries; an `inferred` field has evidence or a non-empty explanatory note; an `unavailable` field has a non-empty note explaining absence;
+- execution steps, non-unavailable `ResourceValue` measurements (setup peak/estimate/phases, runtime RAM/CPU, disk), stack technologies, setup steps, environment variables, issues, developer notes and AI explanations each carry at least one evidence entry, capped at 10;
+- evidence kinds are limited to `file`, `manifest`, `command`, `observation`, `documentation`, `metadata`; paths must be repository-relative (`EVIDENCE_LIMITS.pathChars = 300`, no leading `/`, no `..`, no NUL, no secret-like `.env`/credential paths); details are capped at `EVIDENCE_LIMITS.detailChars = 500`;
+- producers fill gaps instead of inventing evidence: deterministic setup notes and other E3 fields without evidence receive observation evidence (or an explicit unavailable note), execution steps carry command/observation evidence, resource measurements carry observation evidence, and issues carry command/observation/manifest evidence;
+- tests assert `auditReportEvidence(...)` is empty for deterministic, merged, failed, expired, unsupported and real-Docker reports; the report UI exposes a per-section `Evidence (N)` disclosure with kind/path/detail text. The deterministic base is stored separately from `JobReport` (not in `GET /jobs/:id`). `/jobs/:id/report` returns `200 RepositoryReportV1` for `DONE` and `EXPIRED`, `404 {"error":"report not ready"}` for other lifecycles or when no legacy report exists, and `404 {"error":"job not found"}` for an unknown job. The legacy `/jobs/:id/result` still requires `DONE` and returns `404 {"error":"result not ready"}` after `EXPIRED`.
 
 ## Mapping from the current `JobReport`
 
@@ -191,7 +202,7 @@ Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder and 
 | `errors[]` | `issues[]` as `setup_error` (`severity: "error"`, `confirmed: true`) alongside the deterministically derived issues (F6.4) |
 | `summary` | not carried; MCP derives a concise summary from `header.overall` and `overview.purpose`; legacy `JobReport.summary` remains on `/result` |
 
-Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`. Since F5.2, runtime startup, duration and bounded runtime logs live in `JobReport.runtime`, separate from setup logs and from the build result; the v1 writer maps them to `execution.startup`, `execution.durationMs` and `execution.logs.lines`. Since F5.3, listening ports are read from `/proc/net/tcp*`, only published loopback preview ports are probed, and accessibility is reported separately from startup (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) with the port and reason carried to `execution.accessibility`. Since F5.4, measured runtime RAM and CPU live in `runtime.ram` / `runtime.cpu` (startup-window sampled current memory and Docker CPU counters, unavailable when not measurable), separate from `setupRam` and mapped to `requirements.runtimeRam` / `requirements.runtimeCpu`; `runtime.durationMs` maps to `execution.durationMs`. Since F5.5, shutdown records `runtime.cleanup` (`stopped`, `destroyed`, `reason`) on expiry and runtime cleanup paths; expiry preserves runtime logs/metrics, sets `preview: null` and lifecycle `EXPIRED`, and adds a bounded cleanup note; the local development expiry lifecycle is not the final production policy (§6.6). Since F6.2, `/jobs/:id/report` returns the deterministic base merged with current job observations/resources/preview (`complete` or `partial`), stays available after `EXPIRED` with `preview` unavailable and the cleanup note in logs, and serves failed runs including clone failures as valid partial reports; the web report screen and MCP `get_job_result` consume `/jobs/:id/report`, while `/result` remains the DONE-only legacy route. Since F6.4, `issues[]` is populated deterministically with confirmed vs untested conditions, evidence and a 50-issue bound; the issues UI renders severity, confirmed state and code as text.
+Status mapping: `SUCCESS` → `header.overall.success`; `PARTIAL` → `partial`; `FAILED`/`TIMED_OUT`/`LIMIT_REACHED` → `failed` plus an `issues` entry with the specific cause. Since F4.2, a preview that fails to start yields job outcome `PARTIAL` (not `SUCCESS`), and each command row carries the spec §6.2 outcome in `executedCommands[].outcome`. Since F4.3, a per-step timeout is command `TIMED_OUT` with exit 124, and a missing build script or workspace root without a build script maps to a `skipped` step rather than an issue. Since F4.4, setup RAM keeps measured and estimated values separate, records the measurement method per run, carries `limitHit`/`reliable` flags, and migrates the previous combined `setupRam.value` into `setupRam.localEstimate.value`. Since F5.2, runtime startup, duration and bounded runtime logs live in `JobReport.runtime`, separate from setup logs and from the build result; the v1 writer maps them to `execution.startup`, `execution.durationMs` and `execution.logs.lines`. Since F5.3, listening ports are read from `/proc/net/tcp*`, only published loopback preview ports are probed, and accessibility is reported separately from startup (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) with the port and reason carried to `execution.accessibility`. Since F5.4, measured runtime RAM and CPU live in `runtime.ram` / `runtime.cpu` (startup-window sampled current memory and Docker CPU counters, unavailable when not measurable), separate from `setupRam` and mapped to `requirements.runtimeRam` / `requirements.runtimeCpu`; `runtime.durationMs` maps to `execution.durationMs`. Since F5.5, shutdown records `runtime.cleanup` (`stopped`, `destroyed`, `reason`) on expiry and runtime cleanup paths; expiry preserves runtime logs/metrics, sets `preview: null` and lifecycle `EXPIRED`, and adds a bounded cleanup note; the local development expiry lifecycle is not the final production policy (§6.6). Since F6.2, `/jobs/:id/report` returns the deterministic base merged with current job observations/resources/preview (`complete` or `partial`), stays available after `EXPIRED` with `preview` unavailable and the cleanup note in logs, and serves failed runs including clone failures as valid partial reports; the web report screen and MCP `get_job_result` consume `/jobs/:id/report`, while `/result` remains the DONE-only legacy route. Since F6.4, `issues[]` is populated deterministically with confirmed vs untested conditions, evidence and a 50-issue bound; the issues UI renders severity, confirmed state and code as text. Since F6.6 (schema 1.1.0), execution steps and resource values carry evidence, `auditReportEvidence` enforces evidence presence/bounds/safe paths across all sections, and the report UI exposes per-section evidence disclosures.
 
 ## Out of scope in F1.2
 

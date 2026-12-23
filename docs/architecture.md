@@ -31,8 +31,8 @@ The MCP server (`src/mcp/`) is a second adapter. It calls the HTTP API over `fet
 | `src/detect/` | deterministic setup plan from repository files | call a sandbox or an API |
 | `src/sandbox/` | provider interface, Docker provider, stream decoding | know about jobs, reports or transport |
 | `src/jobs/ram.ts`, `src/jobs/preview.ts` | measurement and preview policy | import adapters |
-| `src/report/schema.ts` | versioned report contract (F1.2) | import anything |
-| `src/engine/report/` | bounded sandbox file reader, deterministic `RepositoryReportV1` base (F6.1), read-time merge with job observations (F6.2) and deterministic issue derivation (F6.4) | import adapters, call the LLM, read secrets |
+| `src/report/schema.ts` | versioned report contract (F1.2) and evidence audit (F6.6) | import anything |
+| `src/engine/report/` | bounded sandbox file reader, deterministic `RepositoryReportV1` base (F6.1), read-time merge with job observations (F6.2), deterministic issue derivation (F6.4) and evidence population (F6.6) | import adapters, call the LLM, read secrets |
 | `src/api/app.ts` | routing, body parsing, status codes, static files | orchestrate or analyse |
 | `src/mcp/` | tool definitions, API client | analyse repositories, run sandboxes, or read engine internals |
 | `web/` | presentation | contain server logic |
@@ -58,7 +58,7 @@ POST /jobs {repoUrl}
       finish                    destroy sandbox (unless a preview is live), DONE + outcome
 ```
 
-Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. `/jobs/:id/report` (F6.2) merges the stored deterministic base with the current legacy `JobReport` at read time, so `DONE`/`EXPIRED` reports (including preview expiry cleanup) reflect current observations, and derives deterministic issues/warnings with confirmed vs untested states (F6.4); the web report screen and MCP `get_job_result` read it. `/result` remains the legacy `JobReport` and is DONE-only.
+Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. `/jobs/:id/report` (F6.2) merges the stored deterministic base with the current legacy `JobReport` at read time, so `DONE`/`EXPIRED` reports (including preview expiry cleanup) reflect current observations, and derives deterministic issues/warnings with confirmed vs untested states (F6.4); every Reported field, step, measurement, issue and note carries bounded, repo-relative evidence or an explicit unavailable/inferred note, checked by `auditReportEvidence` (F6.6). The web report screen exposes per-section evidence disclosures and MCP `get_job_result` reads the same report. `/result` remains the legacy `JobReport` and is DONE-only.
 
 ## Enforcement
 

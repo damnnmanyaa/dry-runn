@@ -10,6 +10,7 @@ import {
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
 import {
+	auditReportEvidence,
 	type RepositoryReportV1,
 	validateReport,
 } from "../../src/report/schema.js";
@@ -442,6 +443,27 @@ describe("API", () => {
 			),
 		).toBe(true);
 		expect(provider.liveCount()).toBe(0);
+
+		const reportResponse = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(reportResponse.status).toBe(200);
+		const report = (await reportResponse.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(report.preview).toMatchObject({
+			status: "unavailable",
+			value: null,
+		});
+		expect(report.preview.note).toContain("preview expired");
+		expect(
+			report.execution.logs.lines.some((line) =>
+				line.startsWith("preview expired cleanup"),
+			),
+		).toBe(true);
+		expect(report.issues.map((issue) => [issue.code, issue.confirmed])).toEqual(
+			[["preview_expired", true]],
+		);
+		const legacyResponse = await fetch(`${base}/jobs/${started.id}/result`);
+		expect(legacyResponse.status).toBe(404);
 	});
 
 	it("records a runtime timeout, cleanup and why when the preview does not start", async () => {
@@ -1339,7 +1361,8 @@ describe("API", () => {
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
-		expect(report.schemaVersion).toBe("1.0.0");
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(report.schemaVersion).toBe("1.1.0");
 		expect(report.completeness).toBe("partial");
 		expect(report.header.repository).toMatchObject({
 			owner: "owner",
@@ -1449,6 +1472,7 @@ describe("API", () => {
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(report.overview.purpose.value).toContain("no manifest");
 		expect(report.completeness).toBe("partial");
 		expect(report.header.overall).toMatchObject({
@@ -1512,6 +1536,7 @@ describe("API", () => {
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(report.completeness).toBe("complete");
 		expect(report.header.overall.value).toBe("success");
 		expect(report.header.installation.value).toBe("success");
@@ -1590,6 +1615,7 @@ describe("API", () => {
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(report.completeness).toBe("partial");
 		expect(report.header.overall).toMatchObject({
 			status: "verified",
@@ -1605,6 +1631,13 @@ describe("API", () => {
 				status: "success",
 				exitCode: 0,
 				durationMs: null,
+				evidence: [
+					{
+						kind: "command",
+						path: null,
+						detail: "git clone --depth 1 <repo> (SUCCESS, exit 0)",
+					},
+				],
 			},
 			{
 				phase: "INSTALLING",
@@ -1612,6 +1645,13 @@ describe("API", () => {
 				status: "failed",
 				exitCode: 1,
 				durationMs: null,
+				evidence: [
+					{
+						kind: "command",
+						path: null,
+						detail: "npm ci (FAILED, exit 1)",
+					},
+				],
 			},
 		]);
 		expect(report.execution.startup.status).toBe("unavailable");
@@ -1642,6 +1682,7 @@ describe("API", () => {
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
 		expect(report.completeness).toBe("partial");
 		expect(report.header.overall.value).toBe("failed");
 		expect(report.execution.steps).toEqual([
@@ -1651,6 +1692,13 @@ describe("API", () => {
 				status: "failed",
 				exitCode: 128,
 				durationMs: null,
+				evidence: [
+					{
+						kind: "command",
+						path: null,
+						detail: "git clone --depth 1 <repo> (FAILED, exit 128)",
+					},
+				],
 			},
 		]);
 		expect(report.header.installation.status).toBe("unavailable");

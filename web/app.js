@@ -531,6 +531,59 @@ function reportedText(field, fallback = UNAVAILABLE) {
 	return String(field.value);
 }
 
+const EVIDENCE_KINDS = new Set([
+	"file",
+	"manifest",
+	"command",
+	"observation",
+	"documentation",
+	"metadata",
+]);
+
+function collectEvidence(node, out = [], seen = new Set()) {
+	if (!node || typeof node !== "object") return out;
+	if (Array.isArray(node)) {
+		for (const item of node) collectEvidence(item, out, seen);
+		return out;
+	}
+	if (
+		typeof node.kind === "string" &&
+		EVIDENCE_KINDS.has(node.kind) &&
+		"path" in node &&
+		"detail" in node
+	) {
+		const key = `${node.kind}|${node.path ?? ""}|${node.detail ?? ""}`;
+		if (!seen.has(key)) {
+			seen.add(key);
+			out.push(node);
+		}
+		return out;
+	}
+	for (const value of Object.values(node)) {
+		collectEvidence(value, out, seen);
+	}
+	return out;
+}
+
+function buildEvidenceDisclosure(evidence) {
+	const details = document.createElement("details");
+	details.className = "evidence";
+	const summary = document.createElement("summary");
+	summary.textContent = `Evidence (${evidence.length})`;
+	const list = document.createElement("ul");
+	list.className = "evidence-list";
+	for (const item of evidence) {
+		const li = document.createElement("li");
+		const parts = [item.kind];
+		if (item.path) parts.push(item.path);
+		if (item.detail) parts.push(item.detail);
+		li.textContent = parts.join(" · ");
+		list.append(li);
+	}
+	details.append(summary, list);
+	return details;
+}
+
 function formatTreeLines(entry, depth = 0, lines = []) {
 	const indent = "  ".repeat(depth);
 	lines.push(`${indent}${entry.name}${entry.type === "directory" ? "/" : ""}`);
@@ -593,7 +646,7 @@ function viewFromV1(report, job) {
 	const contributionAvailable =
 		report.contribution.files.length > 0 ||
 		report.contribution.guidance.status !== "unavailable";
-	const sections = [
+	const rawSections = [
 		{
 			id: "overview",
 			title: "Project overview",
@@ -861,6 +914,22 @@ function viewFromV1(report, job) {
 			],
 		},
 	];
+	const evidenceSources = {
+		overview: collectEvidence(report.overview),
+		stack: collectEvidence(report.stack),
+		architecture: collectEvidence(report.architecture),
+		requirements: collectEvidence(report.requirements),
+		setup: collectEvidence(report.setup),
+		environment: collectEvidence(report.environment),
+		contribution: collectEvidence(report.contribution),
+		execution: collectEvidence(report.execution),
+		issues: collectEvidence(report.issues),
+		notes: collectEvidence([report.developerNotes, report.aiExplanations]),
+	};
+	const sections = rawSections.map((section) => ({
+		...section,
+		evidence: evidenceSources[section.id] ?? [],
+	}));
 	return {
 		header: {
 			title: `${repo.owner}/${repo.name}`,
@@ -954,6 +1023,9 @@ function renderReportSections(sections) {
 		}
 		for (const block of section.blocks ?? []) {
 			element.append(renderBlock(block));
+		}
+		if (section.evidence?.length) {
+			element.append(buildEvidenceDisclosure(section.evidence));
 		}
 		container.append(element);
 	}

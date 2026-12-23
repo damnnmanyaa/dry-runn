@@ -370,6 +370,22 @@ section {
 	font-weight: var(--weight-bold);
 }
 
+details.evidence {
+	margin-top: var(--space-3);
+}
+
+details.evidence summary {
+	cursor: pointer;
+	color: var(--color-text-muted);
+	font-size: var(--text-sm);
+}
+
+.evidence-list {
+	margin-top: var(--space-2);
+	color: var(--color-text-muted);
+	font-size: var(--text-sm);
+}
+
 #live-logs,
 #exec-runtime-logs {
 	max-height: 18rem;
