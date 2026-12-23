@@ -831,7 +831,8 @@ function viewFromV1(report, job) {
 						{
 							type: "list",
 							items: report.issues.map(
-								(issue) => `[${issue.severity}] ${issue.message}`,
+								(issue) =>
+									`[${issue.severity.toUpperCase()} · ${issue.confirmed ? "confirmed" : "unconfirmed"}] ${issue.message} (${issue.code})`,
 							),
 						},
 					]

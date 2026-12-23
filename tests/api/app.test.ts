@@ -1395,7 +1395,19 @@ describe("API", () => {
 		expect(report.requirements.runtimeRam.kind).toBe("unavailable");
 		expect(report.requirements.disk.kind).toBe("unavailable");
 		expect(report.preview.status).toBe("unavailable");
-		expect(report.issues).toEqual([]);
+		expect(
+			report.issues.map((issue) => [
+				issue.code,
+				issue.severity,
+				issue.confirmed,
+			]),
+		).toEqual([
+			["runtime_startup_timed_out", "error", true],
+			["validation_incomplete", "warning", false],
+		]);
+		expect(report.issues.every((issue) => issue.evidence.length > 0)).toBe(
+			true,
+		);
 		expect(report.developerNotes).toEqual([]);
 		expect(report.aiExplanations).toEqual([]);
 		expect("logs" in report).toBe(false);
@@ -1448,6 +1460,19 @@ describe("API", () => {
 			value: "not_supported",
 		});
 		expect(report.preview.status).toBe("unavailable");
+		expect(
+			report.issues.map((issue) => [
+				issue.code,
+				issue.severity,
+				issue.confirmed,
+			]),
+		).toEqual([
+			["unsupported_ecosystem", "warning", false],
+			["validation_incomplete", "warning", false],
+		]);
+		expect(report.issues[0]?.message).toContain(
+			"Automatic setup is not supported",
+		);
 	});
 
 	it("merges setup and runtime observations and resources into a complete v1 report", async () => {
@@ -1550,6 +1575,7 @@ describe("API", () => {
 		expect(report.requirements.runtimes.value).toEqual([
 			expect.stringContaining("Node.js"),
 		]);
+		expect(report.issues).toEqual([]);
 	});
 
 	it("maps a failed run to a valid partial v1 report", async () => {
@@ -1591,6 +1617,17 @@ describe("API", () => {
 		expect(report.execution.startup.status).toBe("unavailable");
 		expect(report.execution.accessibility.status).toBe("unavailable");
 		expect(report.preview.status).toBe("unavailable");
+		expect(
+			report.issues.map((issue) => [
+				issue.code,
+				issue.severity,
+				issue.confirmed,
+			]),
+		).toEqual([
+			["install_failed", "error", true],
+			["validation_incomplete", "warning", false],
+		]);
+		expect(report.issues[0]?.evidence[0]?.kind).toBe("command");
 	});
 
 	it("builds a valid failed v1 report when cloning fails", async () => {
@@ -1621,6 +1658,12 @@ describe("API", () => {
 		expect(report.header.runtime.status).toBe("unavailable");
 		expect(report.overview.purpose.status).toBe("unavailable");
 		expect(report.preview.status).toBe("unavailable");
+		expect(report.issues.map((issue) => [issue.code, issue.confirmed])).toEqual(
+			[
+				["clone_failed", true],
+				["validation_incomplete", false],
+			],
+		);
 	});
 
 	it("reports system status with sandbox availability", async () => {
