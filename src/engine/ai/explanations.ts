@@ -137,7 +137,7 @@ export async function generateAiExplanations(input: {
 				evidence(
 					"observation",
 					null,
-					`AI explanations generated for ${explanations.map((item) => item.section).join(", ")}`,
+					`explanations generated for ${explanations.map((item) => explanationSubject(item.section)).join(", ")}`,
 				),
 			]),
 			notes,
@@ -158,6 +158,13 @@ interface TargetSpec {
 	section: ReportSection;
 	data: Record<string, unknown>;
 	evidenceCandidates: Evidence[];
+}
+
+function explanationSubject(section: ReportSection): string {
+	if (section === "overview") return "project overview";
+	if (section === "architecture") return "architecture";
+	if (section === "execution") return "execution results";
+	return section;
 }
 
 function applicableTargets(report: RepositoryReportV1): TargetSpec[] {

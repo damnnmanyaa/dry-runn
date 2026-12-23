@@ -522,6 +522,19 @@ function viewFromJobReport(report, job) {
 	};
 }
 
+function aiExplanationHeading(section) {
+	switch (section) {
+		case "overview":
+			return "Project overview";
+		case "architecture":
+			return "Architecture";
+		case "execution":
+			return "Execution results";
+		default:
+			return section;
+	}
+}
+
 function reportedText(field, fallback = UNAVAILABLE) {
 	if (!field || field.status === "unavailable" || field.value === null)
 		return fallback;
@@ -900,14 +913,11 @@ function viewFromV1(report, job) {
 				report.aiStatus?.caveat ??
 				"AI explanations are unavailable.",
 			blocks: report.aiExplanations.length
-				? [
-						{
-							type: "list",
-							items: report.aiExplanations.map(
-								(item) => `AI explanation (${item.section}): ${item.text}`,
-							),
-						},
-					]
+				? report.aiExplanations.map((item) => ({
+						type: "headedText",
+						heading: aiExplanationHeading(item.section),
+						text: item.text,
+					}))
 				: [],
 		},
 		{
@@ -1050,6 +1060,16 @@ function renderBlock(block) {
 			const p = document.createElement("p");
 			p.textContent = block.text;
 			return p;
+		}
+		case "headedText": {
+			const wrapper = document.createElement("div");
+			wrapper.className = "report-subsection";
+			const heading = document.createElement("h4");
+			heading.textContent = block.heading;
+			const text = document.createElement("p");
+			text.textContent = block.text;
+			wrapper.append(heading, text);
+			return wrapper;
 		}
 		case "list": {
 			const list = document.createElement("ul");
