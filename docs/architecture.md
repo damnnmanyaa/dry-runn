@@ -33,6 +33,7 @@ The MCP server (`src/mcp/`) is a second adapter. It calls the HTTP API over `fet
 | `src/jobs/ram.ts`, `src/jobs/preview.ts` | measurement and preview policy | import adapters |
 | `src/report/schema.ts` | versioned report contract (F1.2) and evidence audit (F6.6) | import anything |
 | `src/engine/report/` | bounded sandbox file reader, deterministic `RepositoryReportV1` base (F6.1), read-time merge with job observations (F6.2), deterministic issue derivation (F6.4) and evidence population (F6.6) | import adapters, call the LLM, read secrets |
+| `src/engine/ai/` | provider-neutral `LlmClient`, OpenAI-compatible HTTP client (F6.3), bounded prompt assembly, strict grounding/claim validation, graceful unavailable status | run sandbox commands, mutate deterministic report facts, persist raw prompts/responses, send secrets or `.env` values |
 | `src/api/app.ts` | routing, body parsing, status codes, static files | orchestrate or analyse |
 | `src/mcp/` | tool definitions, API client | analyse repositories, run sandboxes, or read engine internals |
 | `web/` | presentation | contain server logic |
@@ -55,10 +56,10 @@ POST /jobs {repoUrl}
       install / build commands  INSTALLING, BUILDING (exit codes and statuses recorded)
       sample memory             setup RAM estimate
       openPreview               RUNNING (ports probed; sandbox kept for the preview lifetime)
-      finish                    destroy sandbox (unless a preview is live), DONE + outcome
+      finish                    destroy sandbox (unless a preview is live); if LLM configured, generate + validate overview/architecture/failure explanations on the host (F6.3); DONE + outcome
 ```
 
-Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. `/jobs/:id/report` (F6.2) merges the stored deterministic base with the current legacy `JobReport` at read time, so `DONE`/`EXPIRED` reports (including preview expiry cleanup) reflect current observations, and derives deterministic issues/warnings with confirmed vs untested states (F6.4); every Reported field, step, measurement, issue and note carries bounded, repo-relative evidence or an explicit unavailable/inferred note, checked by `auditReportEvidence` (F6.6). The web report screen exposes per-section evidence disclosures and MCP `get_job_result` reads the same report. `/result` remains the legacy `JobReport` and is DONE-only.
+Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. `/jobs/:id/report` (F6.2) merges the stored deterministic base with the current legacy `JobReport` at read time, so `DONE`/`EXPIRED` reports (including preview expiry cleanup) reflect current observations, and derives deterministic issues/warnings with confirmed vs untested states (F6.4); every Reported field, step, measurement, issue and note carries bounded, repo-relative evidence or an explicit unavailable/inferred note, checked by `auditReportEvidence` (F6.6). The web report screen exposes per-section evidence disclosures and MCP `get_job_result` reads the same report. `/result` remains the legacy `JobReport` and is DONE-only. F6.3 runs optional AI explanations once at finish, host-side, on the provisional merged report; only validated explanation text and report evidence references are stored in the job store's AI result, not prompts or raw responses. `GET /report` merges that stored AI result (or its unavailable status/reason) at read time. The sandbox has no credentials or route to the LLM provider, and the deterministic base/report modules never call the LLM.
 
 ## Enforcement
 
@@ -88,6 +89,7 @@ These are static import checks, so a violation fails the suite rather than being
 - MCP tools keep calling the API; if a future decision moves MCP in-process, it must still call the same engine methods.
 - The web app keeps consuming the API; it never imports server modules.
 - The report contract stays in `src/report/schema.ts` and must not be forked per adapter.
+- AI remains an optional, read-only, evidence-grounded explanation and suggestion layer in `src/engine/ai/`: it never rewrites deterministic facts, commands, env var names, measurements or verified status; credentials stay host-side; validation failures degrade to the deterministic report with `aiStatus` unavailable.
 
 ## Known limitations
 
