@@ -222,9 +222,9 @@ Server-Sent Events stream.
 - 404 for an unknown job; 500 only for an internal failure.
 - Reconnect support (`Last-Event-ID`) is desirable; if not implemented, the client falls back to polling `/jobs/:id` (the existing behaviour).
 
-### 3.3 `GET /jobs/:id/report` — E6
+### 3.3 `GET /jobs/:id/report` — E6 (implemented in F6.1)
 
-Defined in §2.
+Defined in §2. Implemented in F6.1: returns `200 RepositoryReportV1` after `DONE` with deterministic repository sections populated and execution/resource sections `unavailable` (`completeness: "partial"`). Before `DONE` or when no deterministic report was produced (for example clone failure), returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport`. F6.2 will merge sandbox observations/resources and complete the migration.
 
 ### 3.4 `DELETE /jobs/:id` — E7 (cancellation, optional per D22)
 
@@ -253,7 +253,7 @@ Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
 | --- | --- | --- | --- |
 | Start a run | form submit | `start_repo_preview` | `POST /jobs` |
 | Poll progress | execution screen | `get_job_status` | `GET /jobs/:id` |
-| Read the report | report screen | `get_job_result` | `GET /jobs/:id/result` (until E6) then `GET /jobs/:id/report` |
+| Read the report | report screen | `get_job_result` | `GET /jobs/:id/result` (legacy until F6.2 switches adapters); `GET /jobs/:id/report` (v1, partial deterministic in F6.1) |
 | Cancel (future) | not planned | `cancel_job` (optional) | `DELETE /jobs/:id` (open semantics) |
 | System status | landing page | — | `GET /status` |
 
@@ -297,6 +297,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Listening port detection and accessibility (`runtime.accessibility`, `/proc/net` listener discovery, published-port only previews) | F5.3 (implemented) | Populates reserved slot; separate startup vs accessibility; documented in §1.5 and `docs/report-schema.md` |
 | Runtime RAM and CPU measurement (`runtime.ram`, `runtime.cpu`, 1 s/2-sample window, current-memory peak, Docker CPU formula) | F5.4 (implemented) | Populates reserved slots; separate from setup RAM; documented in §1.5, `docs/report-schema.md` and `docs/ram-methodology.md` |
 | Runtime shutdown and cleanup (`runtime.cleanup`, SIGTERM grace → SIGKILL → destroy, idempotent shutdown, expiry/failure cleanup records) | F5.5 (implemented) | Populates reserved slot; logs/metrics preserved on expiry; local dev lifecycle only; documented in §1.5 and `docs/report-schema.md` |
+| Deterministic v1 report producer and `GET /jobs/:id/report` | F6.1 (implemented) | Partial report with deterministic sections; bounded repository file reader; execution/resources/issues/AI/UI migration in F6.2–F6.6; documented in `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |

@@ -84,6 +84,20 @@ export function createApp(deps: AppDependencies): Server {
 				}
 				return send(res, 200, job.report);
 			}
+			if (
+				req.method === "GET" &&
+				segments.length === 3 &&
+				segments[0] === "jobs" &&
+				segments[2] === "report"
+			) {
+				const id = segments[1] ?? "";
+				const job = engine.getJob(id);
+				const report = engine.getReport(id);
+				if (job.lifecycle !== "DONE" || !report) {
+					return send(res, 404, { error: "report not ready" });
+				}
+				return send(res, 200, report);
+			}
 			return send(res, 404, { error: "not found" });
 		} catch (error) {
 			if (error instanceof JobNotFoundError)

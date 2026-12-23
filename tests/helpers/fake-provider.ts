@@ -32,6 +32,7 @@ export interface FakeRepoOptions {
 	runtimeIgnoresTerm?: boolean;
 	runtimeNeverStops?: boolean;
 	failDestroy?: boolean;
+	createDelayMs?: number;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -60,6 +61,11 @@ export class FakeSandboxProvider implements SandboxProvider {
 	constructor(private readonly options: FakeRepoOptions = {}) {}
 
 	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
+		if (this.options.createDelayMs) {
+			await new Promise((resolve) =>
+				setTimeout(resolve, this.options.createDelayMs),
+			);
+		}
 		this.counter += 1;
 		this.runtimeActivated = false;
 		this.runtimeSampleIndex = 0;
@@ -97,6 +103,19 @@ export class FakeSandboxProvider implements SandboxProvider {
 		}
 		for (const [prefix, output] of Object.entries(this.options.outputs ?? {})) {
 			if (command.startsWith(prefix)) return ok(output);
+		}
+		const head = command.match(/^head -c (\d+) -- (.+)$/);
+		if (head) {
+			const raw = (head[2] ?? "").trim();
+			const path =
+				raw.startsWith("'") && raw.endsWith("'")
+					? raw.slice(1, -1).split("'\\''").join("'")
+					: raw;
+			const content = files[path];
+			if (content === undefined) {
+				return { exitCode: 1, stdout: "", stderr: "no file", durationMs: 1 };
+			}
+			return ok(content.slice(0, Number(head[1] ?? 0)));
 		}
 		if (
 			command === "cat /proc/net/tcp" &&

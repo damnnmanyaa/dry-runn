@@ -9,6 +9,10 @@ import {
 } from "../../src/engine/engine.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
+import {
+	type RepositoryReportV1,
+	validateReport,
+} from "../../src/report/schema.js";
 import { STATIC_SERVE_COMMAND } from "../../src/sandbox/static-server.js";
 import {
 	type FakeRepoOptions,
@@ -1324,6 +1328,83 @@ describe("API", () => {
 		expect(provider.execCalls.some((call) => call.includes("python"))).toBe(
 			false,
 		);
+	});
+
+	it("returns a deterministic v1 report at /jobs/:id/report after DONE", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+
+		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(report.schemaVersion).toBe("1.0.0");
+		expect(report.completeness).toBe("partial");
+		expect(report.header.repository).toMatchObject({
+			owner: "owner",
+			name: "repo",
+			url: "https://github.com/owner/repo",
+			defaultBranch: "main",
+			commitSha: "abc1234def",
+		});
+		expect(report.header.overall.status).toBe("unavailable");
+		expect(
+			report.stack.categories.package_manager.map(
+				(technology: { name: string }) => technology.name,
+			),
+		).toContain("npm");
+		expect(report.architecture.tree.status).toBe("verified");
+		expect(report.execution.steps).toEqual([]);
+		expect(report.execution.startup.status).toBe("unavailable");
+		expect(report.requirements.setupRam.measuredPeak.kind).toBe("unavailable");
+		expect(report.requirements.runtimeRam.kind).toBe("unavailable");
+		expect(report.preview.status).toBe("unavailable");
+		expect(report.issues).toEqual([]);
+		expect(report.developerNotes).toEqual([]);
+		expect(report.aiExplanations).toEqual([]);
+		expect("logs" in report).toBe(false);
+
+		const legacy = (await (
+			await fetch(`${base}/jobs/${started.id}/result`)
+		).json()) as { schemaVersion?: string; repository: { commitSha: string } };
+		expect(legacy.schemaVersion).toBeUndefined();
+		expect(legacy.repository.commitSha).toBe("abc1234def");
+	});
+
+	it("returns 404 for /report before DONE and for an unknown job", async () => {
+		const { base } = await startTestApp({ ...npmRepo, createDelayMs: 100 });
+		const started = await submit(base);
+		const early = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(early.status).toBe(404);
+		expect(((await early.json()) as { error?: string }).error).toBe(
+			"report not ready",
+		);
+		await waitForDone(base, started.id);
+		expect((await fetch(`${base}/jobs/${started.id}/report`)).status).toBe(200);
+
+		const missing = await fetch(`${base}/jobs/missing/report`);
+		expect(missing.status).toBe(404);
+		expect(((await missing.json()) as { error?: string }).error).toBe(
+			"job not found",
+		);
+	});
+
+	it("builds a deterministic report even for unsupported repositories", async () => {
+		const { base } = await startTestApp({
+			files: {
+				"README.md": "# Unsupported demo\n\nThis repository has no manifest.\n",
+			},
+		});
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(report.overview.purpose.value).toContain("no manifest");
+		expect(report.completeness).toBe("partial");
+		expect(report.execution.startup.status).toBe("unavailable");
 	});
 
 	it("reports system status with sandbox availability", async () => {

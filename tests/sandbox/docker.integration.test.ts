@@ -6,6 +6,7 @@ import {
 } from "../../src/jobs/preview.js";
 import { sampleRuntimeMetrics } from "../../src/jobs/runtime-metrics.js";
 import { InMemoryJobStore } from "../../src/jobs/store.js";
+import { validateReport } from "../../src/report/schema.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
 
@@ -372,6 +373,22 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 					"cgroup_v2_memory_peak",
 				);
 				expect(report?.setupRam?.phases[0]?.phase).toBe("INSTALLING");
+				const deterministic = engine.getReport(job.id);
+				expect(deterministic).not.toBeNull();
+				if (deterministic) {
+					expect(validateReport(deterministic)).toEqual([]);
+					expect(deterministic.completeness).toBe("partial");
+					expect(deterministic.header.repository.url).toBe(
+						"https://github.com/pallets/click",
+					);
+					expect(
+						deterministic.stack.categories.language.map(
+							(technology) => technology.name,
+						),
+					).toContain("Python");
+					expect(deterministic.architecture.tree.status).toBe("verified");
+					expect(deterministic.execution.steps).toEqual([]);
+				}
 				return;
 			}
 			await new Promise((resolve) => setTimeout(resolve, 200));

@@ -19,6 +19,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
 | HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
 | Website | Working against the API |
+| Report model | Deterministic v1 report available at `GET /jobs/:id/report` after `DONE` (partial: repository sections populated; execution/resources/issues/AI and UI/MCP migration next) |
 | Repository detection | Working for npm, Yarn, pnpm, static sites and Python |
 | Python repositories | Setup only: installs from `requirements.txt` or `pyproject.toml` in a `.venv` inside the sandbox. No Python build step is attempted, and Python runtime/preview is not supported yet |
 | Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration, bounded runtime logs, detected listening port and a separate accessibility result (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) are reported; previews stay loopback-only with 25-minute expiry |

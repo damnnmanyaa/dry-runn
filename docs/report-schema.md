@@ -4,7 +4,7 @@
 **Module:** `src/report/schema.ts` (`REPORT_SCHEMA_VERSION = "1.0.0"`)
 **Spec:** §10.5 (structured output), §11.3 (shared report schema), sections 7.1-7.11
 
-This document defines the versioned report contract that the web app and the MCP server must share. It is a contract only: nothing in Prototype v0 produces v1 reports yet, and no existing behaviour changes. Filling the sections is scheduled for E3, E5 and E6.
+This document defines the versioned report contract that the web app and the MCP server must share. F6.1 adds a deterministic producer for the repository-derived sections at `GET /jobs/:id/report`; F6.2 merges sandbox observations/resources and switches the read surfaces. Until then `/jobs/:id/result` continues to return the legacy `JobReport` unchanged.
 
 ## Why a separate model
 
@@ -114,6 +114,39 @@ Since F4.2 the API exposes command outcomes in upper case (`SUCCESS`, `FAILED`, 
 - Removing or changing the meaning of a field bumps `MAJOR`; consumers must reject a major version they do not implement.
 - The version lives in the payload (`schemaVersion`), not only in the repository, so stored reports remain self-describing.
 - A change to `REPORT_SCHEMA_VERSION` requires updating this document and the tests.
+
+## Deterministic producer (F6.1)
+
+`buildDeterministicReport` (`src/engine/report/deterministic.ts`) runs during `DETECTING` after clone/detection and before install/build, so it reads the checked-out repository rather than post-install artifacts. It returns a valid partial `RepositoryReportV1` (`completeness: "partial"`) stored in the job store and served at `GET /jobs/:id/report` once the job reaches `DONE`.
+
+**Bounded file reader (`src/engine/report/files.ts`):**
+
+- default limits: `REPOSITORY_READ_LIMITS` = 80 files, 64 KiB per file, 512 KiB total; each file is read with `head -c <maxFileBytes+1> -- <quoted path>` so oversized files are detected and skipped without transferring unbounded data;
+- selected files: root manifests/config (`package.json`, `.nvmrc`, `.python-version`, Dockerfile/compose, `.env.example|sample|template|dist`), README/contribution/licence files, `.github` markdown/YAML, docs markdown, and JS/TS/Vue/Svelte source files needed by the E3 analyses; required/root files are prioritised;
+- skipped: ignored directories (`node_modules`, `.git`, `dist`, `build`, `out`, `coverage`, `.next`, `.turbo`, `.cache`, `vendor`), binary content (NUL byte), files over the per-file or total cap, unsafe relative paths and missing files;
+- secret safety: actual `.env*` files (other than the root example variants), `.envrc`, `.npmrc`, `.netrc`, `.git-credentials`, SSH keys and private-key files are never read. Environment variable **names** come only from example files and source references, never values.
+
+**Section mapping (deterministic):**
+
+| v1 field | Source |
+| --- | --- |
+| `header.repository`, `analyzedAt` | job repository metadata; execution statuses stay `unavailable` until F6.2 |
+| `overview.purpose` | documentation `description` (README/index/metadata) with source basis noted; `primaryFunctionality` and `audience` are `unavailable` |
+| `overview.components` | architecture `components` |
+| `stack` | E3 technology stack detection (versions, purposes, evidence) |
+| `architecture.tree`, `importantFiles` | E3 structure analysis |
+| `architecture.entryPoints`, `modules` | E3 entry-point/route/module detection (routes are not in v1) |
+| `architecture.boundaries`, `executionFlow` | E3 architecture area claims (`verified` only if every claim is verified, otherwise `inferred`); `diagram` unavailable |
+| `setup` | E3 setup extraction: ordered steps, commands, explanations, required flags, notes |
+| `environment` | E3 environment analysis: example files, variable names/required/purpose, missing requirements (never values) |
+| `contribution` | E3 contribution artefacts (`present`, `purpose`) and guidance items mapped to strings |
+| `requirements.runtimes` | runtime technologies from stack (`Node.js`, `Python`, `Java`, `Go`, `Rust`, `Ruby`, `PHP`, `.NET`), `inferred`; unavailable if none |
+| `requirements.externalServices` | setup missing requirements filtered to external servers (package dependency/docker-compose evidence); note when none |
+| `requirements.platformConstraints` | "Set up the runtime" step explanations (engine/runtime pins) when present |
+| `requirements.setupRam`, `runtimeRam`, `runtimeCpu`, `disk` | `unavailable` in F6.1; merged in F6.2 |
+| `execution`, `preview`, `issues`, `developerNotes`, `aiExplanations` | empty/unavailable in F6.1; F6.2/F6.4/F6.5 own them |
+
+Evidence arrays are capped to `REPORT_LIMITS.evidencePerField`; the builder calls `validateReport` and fails loudly if the produced report is invalid. The engine stores the report separately from `JobReport` (not in `GET /jobs/:id`), and `/jobs/:id/report` returns `404 {"error":"report not ready"}` before `DONE` or when no deterministic report exists (for example a clone failure), and `404 {"error":"job not found"}` for an unknown job.
 
 ## Mapping from the current `JobReport`
 
