@@ -26,6 +26,7 @@ import {
 	unavailableMeasurement,
 	verified,
 } from "../../report/schema.js";
+import { deriveReportIssues } from "./issues.js";
 
 const RUN_STATUS: Record<CommandOutcome, RunStatus> = {
 	SUCCESS: "success",
@@ -57,6 +58,16 @@ export function mergeRepositoryReportV1(
 	const requirements = mergeRequirements(root.requirements, legacy, runtime);
 	const preview = buildPreview(legacy, job, runtime);
 	const completeness = reportCompleteness(base, job, execution, runtime);
+	const issues = deriveReportIssues({
+		base,
+		job,
+		legacy,
+		header,
+		execution,
+		requirements,
+		preview,
+		completeness,
+	});
 	return {
 		...root,
 		completeness,
@@ -64,6 +75,7 @@ export function mergeRepositoryReportV1(
 		execution,
 		requirements,
 		preview,
+		issues,
 	};
 }
 

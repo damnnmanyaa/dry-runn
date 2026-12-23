@@ -224,7 +224,7 @@ Server-Sent Events stream.
 
 ### 3.3 `GET /jobs/:id/report` — E6 (implemented in F6.1/F6.2)
 
-Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observations, resource measurements and preview state at read time. Returns `200 RepositoryReportV1` for `DONE` or `EXPIRED` (merged `complete`/`partial`; failed runs, including clone failures, are valid partial reports). After `EXPIRED`, `preview` is `unavailable` with the expiry reason and the cleanup note is in `execution.logs`; the report stays retrievable while the in-memory job exists (audit P5). Before a terminal state or when no legacy report exists, returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport` for `DONE` only (404 after `EXPIRED`). The web report screen and MCP `get_job_result` read `/report`.
+Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observations, resource measurements and preview state at read time. Returns `200 RepositoryReportV1` for `DONE` or `EXPIRED` (merged `complete`/`partial`; failed runs, including clone failures, are valid partial reports). After `EXPIRED`, `preview` is `unavailable` with the expiry reason and the cleanup note is in `execution.logs`; the report stays retrievable while the in-memory job exists (audit P5). Before a terminal state or when no legacy report exists, returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport` for `DONE` only (404 after `EXPIRED`). The web report screen and MCP `get_job_result` read `/report`. F6.4 populates `issues[]` deterministically (stable codes, severity, confirmed flag, evidence, 50-issue cap).
 
 ### 3.4 `DELETE /jobs/:id` — E7 (cancellation, optional per D22)
 
@@ -299,6 +299,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Runtime shutdown and cleanup (`runtime.cleanup`, SIGTERM grace → SIGKILL → destroy, idempotent shutdown, expiry/failure cleanup records) | F5.5 (implemented) | Populates reserved slot; logs/metrics preserved on expiry; local dev lifecycle only; documented in §1.5 and `docs/report-schema.md` |
 | Deterministic v1 report producer and `GET /jobs/:id/report` | F6.1 (implemented) | Partial report with deterministic sections; bounded repository file reader; execution/resources/issues/AI/UI migration in F6.2–F6.6; documented in `docs/report-schema.md` |
 | Merge sandbox observations/resources/preview into v1 report; web report + MCP `get_job_result` use `/jobs/:id/report`; report retained after `EXPIRED` | F6.2 (implemented) | Completes the report migration; legacy `/result` stays DONE-only; issues/notes/AI remain F6.4–F6.6; documented in `docs/report-schema.md` |
+| Deterministic issues and warnings (`issues[]`, confirmed vs untested, stable codes, evidence, 50-issue bound, issues UI) | F6.4 (implemented) | No AI-generated issues; documented in `docs/report-schema.md` |
 | 400 on malformed JSON, 64 KB body cap, 413 | E4 (hardening) | Fixes audit P6 |
 | `GET /status` | E2 | Landing page status |
 | `GET /jobs/:id/events` | E2 | Live execution view |
