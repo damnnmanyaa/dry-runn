@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/api/app.js";
+import type { LlmClient } from "../../src/engine/ai/client.js";
 import {
 	createAnalysisEngine,
 	parseGitHubRepoUrl,
@@ -15,6 +16,7 @@ import {
 	validateReport,
 } from "../../src/report/schema.js";
 import { STATIC_SERVE_COMMAND } from "../../src/sandbox/static-server.js";
+import { FakeLlmClient, groundedResponse } from "../helpers/fake-llm.js";
 import {
 	type FakeRepoOptions,
 	FakeSandboxProvider,
@@ -22,12 +24,17 @@ import {
 
 const servers: ReturnType<typeof createApp>[] = [];
 
-async function startTestApp(options: FakeRepoOptions = {}, preview = {}) {
+async function startTestApp(
+	options: FakeRepoOptions = {},
+	preview = {},
+	llm: LlmClient | null = null,
+) {
 	const provider = new FakeSandboxProvider(options);
 	const engine = createAnalysisEngine({
 		store: new InMemoryJobStore(),
 		provider,
 		preview: { probe: async () => false, readyTimeoutMs: 20, ...preview },
+		llm,
 	});
 	const server = createApp({ engine });
 	server.listen(0, "127.0.0.1");
@@ -1362,7 +1369,7 @@ describe("API", () => {
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
 		expect(auditReportEvidence(report)).toEqual([]);
-		expect(report.schemaVersion).toBe("1.1.0");
+		expect(report.schemaVersion).toBe("1.2.0");
 		expect(report.completeness).toBe("partial");
 		expect(report.header.repository).toMatchObject({
 			owner: "owner",
@@ -1795,5 +1802,134 @@ describe("API", () => {
 		expect(await (await fetch(`${base}/health`)).json()).toEqual({
 			status: "ok",
 		});
+	});
+});
+
+describe("F6.3 AI explanations", () => {
+	async function reportFor(
+		base: string,
+		id: string,
+	): Promise<RepositoryReportV1> {
+		const res = await fetch(`${base}/jobs/${id}/report`);
+		expect(res.status).toBe(200);
+		return (await res.json()) as RepositoryReportV1;
+	}
+
+	it("returns grounded, audited AI explanations alongside the deterministic report", async () => {
+		const llm = new FakeLlmClient((request) => groundedResponse(request));
+		const { base } = await startTestApp(npmRepo, {}, llm);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.schemaVersion).toBe("1.2.0");
+		expect(report.aiStatus?.status).toBe("verified");
+		expect(report.aiStatus?.value).toBe("available");
+		expect(report.aiExplanations).toHaveLength(3);
+		expect(report.aiExplanations.map((item) => item.section)).toEqual([
+			"overview",
+			"architecture",
+			"execution",
+		]);
+		expect(
+			report.aiExplanations.every((item) => item.label === "ai_explanation"),
+		).toBe(true);
+		expect(
+			report.aiExplanations.every((item) => item.evidence.length > 0),
+		).toBe(true);
+		expect(report.execution.logs.lines.join("\n")).toContain(
+			"ai: generated 3 explanation(s)",
+		);
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(JSON.stringify(report)).not.toContain("UNTRUSTED_REPOSITORY_DATA");
+		expect(llm.requests).toHaveLength(3);
+	});
+
+	it("records AI unavailable without credentials and keeps the deterministic report", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.aiExplanations).toEqual([]);
+		expect(report.aiStatus?.status).toBe("unavailable");
+		expect(report.aiStatus?.note).toContain("not configured");
+		expect(report.execution.steps.length).toBeGreaterThan(0);
+		expect(report.execution.logs.lines.join("\n")).toContain(
+			"ai: explanations not configured",
+		);
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+	});
+
+	it("degrades silently when the provider fails", async () => {
+		const llm = new FakeLlmClient(() => {
+			throw new Error("provider down Bearer secret-token");
+		});
+		const { base } = await startTestApp(npmRepo, {}, llm);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.aiExplanations).toEqual([]);
+		expect(report.aiStatus?.status).toBe("unavailable");
+		expect(report.aiStatus?.note).toContain("LLM request failed");
+		expect(report.aiStatus?.note).not.toContain("secret-token");
+		expect(JSON.stringify(report)).not.toContain("secret-token");
+		expect(report.execution.steps.length).toBeGreaterThan(0);
+		expect(auditReportEvidence(report)).toEqual([]);
+	});
+
+	it("drops invalid AI output while preserving valid explanations", async () => {
+		const llm = new FakeLlmClient((request) => {
+			if (request.target === "overview") {
+				const line = request.user
+					.split("\n")
+					.find((row) => row.startsWith("{"));
+				const payload = JSON.parse(line ?? "{}") as {
+					evidenceCandidates: unknown[];
+				};
+				return JSON.stringify({
+					text: "Run `npm run evil` to complete setup.",
+					evidence: payload.evidenceCandidates.slice(0, 1),
+				});
+			}
+			return groundedResponse(request);
+		});
+		const { base } = await startTestApp(npmRepo, {}, llm);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.aiExplanations.map((item) => item.section)).toEqual([
+			"architecture",
+			"execution",
+		]);
+		expect(report.aiStatus?.status).toBe("verified");
+		expect(report.execution.logs.lines.join("\n")).toContain(
+			"explanation for overview dropped: unknown command",
+		);
+	});
+
+	it("explains partial runs from recorded outcomes and bounded logs", async () => {
+		const llm = new FakeLlmClient((request) => groundedResponse(request));
+		const { base } = await startTestApp(
+			{ ...npmRepo, exitCodes: { "npm ci": 1 } },
+			{},
+			llm,
+		);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.completeness).toBe("partial");
+		expect(report.aiExplanations.map((item) => item.section)).toEqual([
+			"overview",
+			"architecture",
+			"execution",
+		]);
+		const failure = report.aiExplanations.find(
+			(item) => item.section === "execution",
+		);
+		expect(failure?.text).toContain("partial");
+		expect(failure?.evidence.length).toBeGreaterThan(0);
+		expect(llm.requests.map((request) => request.target)).toContain("failure");
+		expect(auditReportEvidence(report)).toEqual([]);
 	});
 });

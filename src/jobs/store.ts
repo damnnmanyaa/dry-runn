@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RepositoryReportV1 } from "../report/schema.js";
-import type { Job, JobId } from "./types.js";
+import type { AiJobResult, Job, JobId } from "./types.js";
 
 export const MAX_LOG_LINES = 200;
 export const MAX_LOG_LINE_LENGTH = 2_000;
@@ -23,6 +23,7 @@ export type JobUpdate = Partial<
 export class InMemoryJobStore {
 	private readonly jobs = new Map<JobId, Job>();
 	private readonly reportsV1 = new Map<JobId, RepositoryReportV1>();
+	private readonly aiResults = new Map<JobId, AiJobResult>();
 
 	create(input: CreateJobInput): Job {
 		const now = new Date().toISOString();
@@ -62,6 +63,17 @@ export class InMemoryJobStore {
 		this.get(id);
 		const report = this.reportsV1.get(id);
 		return report ? structuredClone(report) : null;
+	}
+
+	setAiResult(id: JobId, result: AiJobResult): void {
+		this.get(id);
+		this.aiResults.set(id, structuredClone(result));
+	}
+
+	getAiResult(id: JobId): AiJobResult | null {
+		this.get(id);
+		const result = this.aiResults.get(id);
+		return result ? structuredClone(result) : null;
 	}
 
 	appendLog(id: JobId, line: string): Job {

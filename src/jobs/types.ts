@@ -1,3 +1,8 @@
+import type {
+	AiExplanation,
+	AiStatusValue,
+	Reported,
+} from "../report/schema.js";
 import type { CommandOutcome, JobLifecycle, JobOutcome } from "./lifecycle.js";
 
 export type JobId = string;
@@ -98,6 +103,11 @@ export interface JobReport {
 	summary: string;
 	logs: string[];
 	errors: string[];
+}
+
+export interface AiJobResult {
+	status: Reported<AiStatusValue>;
+	explanations: AiExplanation[];
 }
 
 export interface Job {

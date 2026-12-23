@@ -12,6 +12,7 @@ import {
 } from "../../src/report/schema.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
+import { FakeLlmClient, groundedResponse } from "../helpers/fake-llm.js";
 
 const enabled = process.env.DOCKER_INTEGRATION === "1";
 
@@ -347,9 +348,11 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 	}, 60_000);
 
 	it("installs a real Python repository and records skipped build and runtime", async () => {
+		const llm = new FakeLlmClient((request) => groundedResponse(request));
 		const engine = createAnalysisEngine({
 			store: new InMemoryJobStore(),
 			provider: new DockerSandboxProvider(),
+			llm,
 		});
 		const job = engine.startJob("https://github.com/pallets/click");
 		for (let attempt = 0; attempt < 1200; attempt += 1) {
@@ -403,6 +406,11 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 						["RUNNING", "not_supported"],
 					]);
 					expect(deterministic.header.overall.value).toBe("success");
+					expect(deterministic.aiStatus?.status).toBe("verified");
+					expect(
+						deterministic.aiExplanations.map((item) => item.section),
+					).toEqual(["overview", "architecture", "execution"]);
+					expect(llm.requests).toHaveLength(3);
 				}
 				return;
 			}

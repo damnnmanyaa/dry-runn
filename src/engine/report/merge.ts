@@ -1,5 +1,6 @@
 import type { CommandOutcome, JobOutcome } from "../../jobs/lifecycle.js";
 import type {
+	AiJobResult,
 	CommandStep,
 	Job,
 	JobReport,
@@ -8,7 +9,6 @@ import type {
 } from "../../jobs/types.js";
 import {
 	createEmptyReport,
-	type Evidence,
 	type ExecutionSection,
 	type ExecutionStep,
 	evidence,
@@ -47,6 +47,7 @@ const OVERALL_STATUS: Record<JobOutcome, OverallStatus> = {
 export function mergeRepositoryReportV1(
 	base: RepositoryReportV1 | null,
 	job: Job,
+	ai?: AiJobResult | null,
 ): RepositoryReportV1 | null {
 	if (!job.report) return null;
 	if (job.lifecycle !== "DONE" && job.lifecycle !== "EXPIRED") return null;
@@ -76,6 +77,7 @@ export function mergeRepositoryReportV1(
 		requirements,
 		preview,
 		issues,
+		...(ai ? { aiExplanations: ai.explanations, aiStatus: ai.status } : {}),
 	};
 }
 

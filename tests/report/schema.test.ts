@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-	auditReportEvidence,
 	createEmptyReport,
-	EVIDENCE_LIMITS,
 	estimated,
 	evidence,
 	inferred,
@@ -238,6 +236,9 @@ function completeReport(): RepositoryReportV1 {
 				label: "ai_explanation",
 			},
 		],
+		aiStatus: verified("available", [
+			evidence("observation", null, "fake AI explanation generation"),
+		]),
 		preview: verified(
 			{
 				url: "http://127.0.0.1:3000",

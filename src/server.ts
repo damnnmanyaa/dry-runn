@@ -1,4 +1,5 @@
 import { createApp } from "./api/app.js";
+import { createDefaultLlmClient } from "./engine/ai/client.js";
 import { createAnalysisEngine } from "./engine/engine.js";
 import { PREVIEW_PORTS } from "./jobs/preview.js";
 import { InMemoryJobStore } from "./jobs/store.js";
@@ -20,6 +21,7 @@ const engine = createAnalysisEngine({
 	provider,
 	memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
 	preview: { publishedPorts: PREVIEW_PORTS },
+	llm: createDefaultLlmClient(),
 });
 
 createApp({ engine }).listen(port, () => {

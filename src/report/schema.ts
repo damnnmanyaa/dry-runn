@@ -1,4 +1,4 @@
-export const REPORT_SCHEMA_VERSION = "1.1.0";
+export const REPORT_SCHEMA_VERSION = "1.2.0";
 
 export const EVIDENCE_LIMITS = {
 	pathChars: 300,
@@ -264,6 +264,8 @@ export interface AiExplanation {
 	label: "ai_explanation";
 }
 
+export type AiStatusValue = "available" | "unavailable";
+
 export interface PreviewReport {
 	url: string;
 	expiresAt: string | null;
@@ -284,6 +286,7 @@ export interface RepositoryReportV1 {
 	issues: ReportIssue[];
 	developerNotes: DeveloperNote[];
 	aiExplanations: AiExplanation[];
+	aiStatus?: Reported<AiStatusValue>;
 	preview: Reported<PreviewReport | null>;
 }
 
@@ -355,6 +358,7 @@ export function createEmptyReport(header: ReportHeader): RepositoryReportV1 {
 		issues: [],
 		developerNotes: [],
 		aiExplanations: [],
+		aiStatus: unavailable("AI explanations have not been generated"),
 		preview: unavailable("preview not available"),
 	};
 }
