@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { RepositoryReportV1 } from "../report/schema.js";
 import type { Job, JobId } from "./types.js";
 
 export const MAX_LOG_LINES = 200;
@@ -21,6 +22,7 @@ export type JobUpdate = Partial<
 
 export class InMemoryJobStore {
 	private readonly jobs = new Map<JobId, Job>();
+	private readonly reportsV1 = new Map<JobId, RepositoryReportV1>();
 
 	create(input: CreateJobInput): Job {
 		const now = new Date().toISOString();
@@ -49,6 +51,17 @@ export class InMemoryJobStore {
 		if (!job) throw new JobNotFoundError(id);
 		Object.assign(job, changes, { updatedAt: new Date().toISOString() });
 		return structuredClone(job);
+	}
+
+	setReportV1(id: JobId, report: RepositoryReportV1): void {
+		this.get(id);
+		this.reportsV1.set(id, structuredClone(report));
+	}
+
+	getReportV1(id: JobId): RepositoryReportV1 | null {
+		this.get(id);
+		const report = this.reportsV1.get(id);
+		return report ? structuredClone(report) : null;
 	}
 
 	appendLog(id: JobId, line: string): Job {

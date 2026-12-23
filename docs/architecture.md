@@ -32,6 +32,7 @@ The MCP server (`src/mcp/`) is a second adapter. It calls the HTTP API over `fet
 | `src/sandbox/` | provider interface, Docker provider, stream decoding | know about jobs, reports or transport |
 | `src/jobs/ram.ts`, `src/jobs/preview.ts` | measurement and preview policy | import adapters |
 | `src/report/schema.ts` | versioned report contract (F1.2) | import anything |
+| `src/engine/report/` | bounded sandbox file reader and deterministic `RepositoryReportV1` producer (F6.1) | import adapters, call the LLM, read secrets |
 | `src/api/app.ts` | routing, body parsing, status codes, static files | orchestrate or analyse |
 | `src/mcp/` | tool definitions, API client | analyse repositories, run sandboxes, or read engine internals |
 | `web/` | presentation | contain server logic |
@@ -50,13 +51,14 @@ POST /jobs {repoUrl}
       git rev-parse             branch + commit SHA
       list files + package.json
       detectSetup               DETECTING
+      deterministic v1 report   bounded file read + E3 analyses -> store reportV1 (F6.1)
       install / build commands  INSTALLING, BUILDING (exit codes and statuses recorded)
       sample memory             setup RAM estimate
       openPreview               RUNNING (ports probed; sandbox kept for the preview lifetime)
       finish                    destroy sandbox (unless a preview is live), DONE + outcome
 ```
 
-Retrieval is read-only: `GET /jobs/:id` and `GET /jobs/:id/result` both go through the engine, which delegates to the store.
+Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. F6.1 serves the partial deterministic v1 report at `/jobs/:id/report` while `/result` remains the legacy `JobReport`.
 
 ## Enforcement
 
@@ -65,6 +67,7 @@ Retrieval is read-only: `GET /jobs/:id` and `GET /jobs/:id/result` both go throu
 - any file in `src/engine` imports `../api/`, `../mcp/`, `web/`, `node:http`, `express` or `hono`;
 - any file in `src/mcp` imports the engine, detection, sandbox, RAM/preview or store implementation;
 - any file in `src/api` imports detection, sandbox or RAM/preview;
+- any file in `src/report` has imports at all (the schema must stay standalone);
 - any file under `web/` imports something that is not a `node:` builtin.
 
 These are static import checks, so a violation fails the suite rather than being caught in review.

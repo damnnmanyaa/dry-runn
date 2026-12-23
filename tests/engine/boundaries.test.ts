@@ -25,6 +25,15 @@ function imports(text: string): string[] {
 }
 
 describe("architecture boundaries", () => {
+	it("keeps the report schema free of imports", async () => {
+		const files = await sourceFiles("src/report");
+		expect(files.length).toBeGreaterThan(0);
+		const offenders = files.flatMap((file) =>
+			imports(file.text).map((specifier) => `${file.path} -> ${specifier}`),
+		);
+		expect(offenders).toEqual([]);
+	});
+
 	it("keeps the engine free of HTTP, MCP and web imports", async () => {
 		const files = await sourceFiles("src/engine");
 		expect(files.length).toBeGreaterThan(0);

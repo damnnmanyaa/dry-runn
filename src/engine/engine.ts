@@ -30,6 +30,7 @@ import type {
 	RuntimeCleanup,
 	RuntimeReport,
 } from "../jobs/types.js";
+import type { RepositoryReportV1 } from "../report/schema.js";
 import type {
 	ExecResult,
 	MemoryMeasurementMethod,
@@ -37,6 +38,7 @@ import type {
 	SandboxProvider,
 } from "../sandbox/provider.js";
 import { APP_VERSION } from "../version.js";
+import { buildDeterministicReport } from "./report/deterministic.js";
 
 export interface EngineDependencies {
 	store: InMemoryJobStore;
@@ -89,6 +91,7 @@ export interface ServiceStatus {
 export interface AnalysisEngine {
 	startJob(repoUrl: string): Job;
 	getJob(id: JobId): Job;
+	getReport(id: JobId): RepositoryReportV1 | null;
 	getStatus(): Promise<ServiceStatus>;
 }
 
@@ -102,6 +105,9 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 		},
 		getJob(id: JobId): Job {
 			return deps.store.get(id);
+		},
+		getReport(id: JobId): RepositoryReportV1 | null {
+			return deps.store.getReportV1(id);
 		},
 		async getStatus(): Promise<ServiceStatus> {
 			let sandbox: ServiceStatus["sandbox"] = "unavailable";
@@ -295,7 +301,8 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		logTail(store, id, revision.stdout);
 
 		store.update(id, { lifecycle: "DETECTING" });
-		const plan = detectSetup(await inspectRepository(provider, sandbox));
+		const inspection = await inspectRepository(provider, sandbox);
+		const plan = detectSetup(inspection);
 		if (plan.reason) store.appendLog(id, `detection: ${plan.reason}`);
 		for (const note of plan.notes) store.appendLog(id, `detection: ${note}`);
 
@@ -305,6 +312,29 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			commitSha,
 			projectType: plan.kind === "unsupported" ? null : plan.kind,
 		};
+
+		try {
+			const { owner, repo: repoName } = parseGitHubRepoUrl(repoUrl);
+			const built = await buildDeterministicReport({
+				provider,
+				sandbox,
+				paths: inspection.paths,
+				owner,
+				repoName,
+				repoUrl,
+				defaultBranch: branch,
+				commitSha,
+				analyzedAt: new Date().toISOString(),
+			});
+			store.setReportV1(id, built.report);
+			store.appendLog(
+				id,
+				`report: deterministic v1 report built (${built.stats.read} files read${built.stats.truncated ? ", truncated" : ""})`,
+			);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			store.appendLog(id, `report: deterministic report failed: ${detail}`);
+		}
 
 		const runStep = async (
 			handle: SandboxHandle,
