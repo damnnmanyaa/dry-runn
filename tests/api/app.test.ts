@@ -1438,7 +1438,13 @@ describe("API", () => {
 		expect(report.issues.every((issue) => issue.evidence.length > 0)).toBe(
 			true,
 		);
-		expect(report.developerNotes).toEqual([]);
+		expect(report.developerNotes.length).toBeGreaterThan(0);
+		expect(report.developerNotes.every((note) => note.kind === "fact")).toBe(
+			true,
+		);
+		expect(
+			report.developerNotes.every((note) => note.evidence.length > 0),
+		).toBe(true);
 		expect(report.aiExplanations).toEqual([]);
 		expect("logs" in report).toBe(false);
 
@@ -1842,7 +1848,7 @@ describe("F6.3 AI explanations", () => {
 		expect(validateReport(report)).toEqual([]);
 		expect(auditReportEvidence(report)).toEqual([]);
 		expect(JSON.stringify(report)).not.toContain("UNTRUSTED_REPOSITORY_DATA");
-		expect(llm.requests).toHaveLength(3);
+		expect(llm.requests).toHaveLength(4);
 	});
 
 	it("records AI unavailable without credentials and keeps the deterministic report", async () => {
@@ -1930,6 +1936,113 @@ describe("F6.3 AI explanations", () => {
 		expect(failure?.text).toContain("partial");
 		expect(failure?.evidence.length).toBeGreaterThan(0);
 		expect(llm.requests.map((request) => request.target)).toContain("failure");
+		expect(auditReportEvidence(report)).toEqual([]);
+	});
+});
+
+describe("F6.5 developer notes", () => {
+	async function reportFor(
+		base: string,
+		id: string,
+	): Promise<RepositoryReportV1> {
+		const res = await fetch(`${base}/jobs/${id}/report`);
+		expect(res.status).toBe(200);
+		return (await res.json()) as RepositoryReportV1;
+	}
+
+	it("returns deterministic facts plus grounded, labelled, non-executed AI suggestions", async () => {
+		const llm = new FakeLlmClient((request) => {
+			if (request.target !== "notes") return groundedResponse(request);
+			const line = request.user.split("\n").find((row) => row.startsWith("{"));
+			const payload = JSON.parse(line ?? "{}") as {
+				evidenceCandidates: unknown[];
+			};
+			return JSON.stringify({
+				suggestions: [
+					{
+						text: "Consider documenting the recorded setup and start commands for new contributors.",
+						evidence: payload.evidenceCandidates.slice(0, 1),
+					},
+					{
+						text: "Document required environment variables before sharing setup instructions.",
+						evidence: payload.evidenceCandidates.slice(0, 1),
+					},
+				],
+			});
+		});
+		const { base, provider } = await startTestApp(npmRepo, {}, llm);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		const facts = report.developerNotes.filter((note) => note.kind === "fact");
+		const suggestions = report.developerNotes.filter(
+			(note) => note.kind === "suggestion",
+		);
+		expect(facts.length).toBeGreaterThan(0);
+		expect(suggestions).toHaveLength(2);
+		expect(suggestions.every((note) => note.evidence.length > 0)).toBe(true);
+		expect(suggestions.map((note) => note.text)).toEqual([
+			"Consider documenting the recorded setup and start commands for new contributors.",
+			"Document required environment variables before sharing setup instructions.",
+		]);
+		expect(
+			report.developerNotes.every((note) => note.evidence.length > 0),
+		).toBe(true);
+		expect(report.execution.logs.lines.join("\n")).toContain(
+			"ai: generated 2 developer suggestion(s)",
+		);
+		expect(llm.requests.map((request) => request.target)).toContain("notes");
+		expect(
+			provider.execCalls.some(
+				(command) =>
+					command.includes("Consider documenting") ||
+					command.includes("Document required"),
+			),
+		).toBe(false);
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+	});
+
+	it("keeps deterministic fact notes available when AI is disabled", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.developerNotes.length).toBeGreaterThan(0);
+		expect(report.developerNotes.every((note) => note.kind === "fact")).toBe(
+			true,
+		);
+		expect(report.aiStatus?.status).toBe("unavailable");
+		expect(auditReportEvidence(report)).toEqual([]);
+	});
+
+	it("drops invalid suggestions while preserving facts and valid explanations", async () => {
+		const llm = new FakeLlmClient((request) => {
+			if (request.target !== "notes") return groundedResponse(request);
+			const line = request.user.split("\n").find((row) => row.startsWith("{"));
+			const payload = JSON.parse(line ?? "{}") as {
+				evidenceCandidates: unknown[];
+			};
+			return JSON.stringify({
+				suggestions: [
+					{
+						text: "Run `npm run evil` automatically to finish setup.",
+						evidence: payload.evidenceCandidates.slice(0, 1),
+					},
+				],
+			});
+		});
+		const { base } = await startTestApp(npmRepo, {}, llm);
+		const job = await submit(base, "https://github.com/owner/npm-repo");
+		await waitForDone(base, job.id);
+		const report = await reportFor(base, job.id);
+		expect(report.developerNotes.every((note) => note.kind === "fact")).toBe(
+			true,
+		);
+		expect(report.aiExplanations.length).toBeGreaterThan(0);
+		expect(report.execution.logs.lines.join("\n")).toContain(
+			"developer suggestion dropped: unknown command",
+		);
 		expect(auditReportEvidence(report)).toEqual([]);
 	});
 });

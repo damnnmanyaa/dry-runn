@@ -522,6 +522,27 @@ function viewFromJobReport(report, job) {
 	};
 }
 
+function developerNoteBlocks(notes) {
+	const blocks = [];
+	const facts = notes.filter((note) => note.kind === "fact");
+	const suggestions = notes.filter((note) => note.kind === "suggestion");
+	if (facts.length > 0) {
+		blocks.push({
+			type: "headedList",
+			heading: "Facts",
+			items: facts.map((note) => note.text),
+		});
+	}
+	if (suggestions.length > 0) {
+		blocks.push({
+			type: "headedList",
+			heading: "Suggestions (never executed)",
+			items: suggestions.map((note) => note.text),
+		});
+	}
+	return blocks;
+}
+
 function aiExplanationHeading(section) {
 	switch (section) {
 		case "overview":
@@ -925,15 +946,7 @@ function viewFromV1(report, job) {
 			title: "Developer notes",
 			available: report.developerNotes.length > 0,
 			reason: "No developer notes generated yet.",
-			blocks: [
-				{
-					type: "list",
-					items: report.developerNotes.map(
-						(note) =>
-							`${note.kind === "suggestion" ? "Suggestion" : "Fact"}: ${note.text}`,
-					),
-				},
-			],
+			blocks: developerNoteBlocks(report.developerNotes),
 		},
 	];
 	const evidenceSources = {
@@ -1069,6 +1082,20 @@ function renderBlock(block) {
 			const text = document.createElement("p");
 			text.textContent = block.text;
 			wrapper.append(heading, text);
+			return wrapper;
+		}
+		case "headedList": {
+			const wrapper = document.createElement("div");
+			wrapper.className = "report-subsection";
+			const heading = document.createElement("h4");
+			heading.textContent = block.heading;
+			const list = document.createElement("ul");
+			for (const item of block.items ?? []) {
+				const li = document.createElement("li");
+				li.textContent = item;
+				list.append(li);
+			}
+			wrapper.append(heading, list);
 			return wrapper;
 		}
 		case "list": {

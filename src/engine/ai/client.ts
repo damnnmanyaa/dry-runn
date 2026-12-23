@@ -1,4 +1,4 @@
-export type AiTarget = "overview" | "architecture" | "failure";
+export type AiTarget = "overview" | "architecture" | "failure" | "notes";
 
 export interface LlmRequest {
 	target: AiTarget;

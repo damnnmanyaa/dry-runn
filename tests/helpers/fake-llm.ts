@@ -39,6 +39,8 @@ export function groundedResponse(
 			"The repository structure follows the recorded important files and modules.",
 		failure:
 			"The run is partial because the recorded execution step did not succeed.",
+		notes:
+			"The repository is described by the recorded documentation evidence.",
 	};
 	return JSON.stringify({
 		text: texts[request.target] ?? fallback[request.target],

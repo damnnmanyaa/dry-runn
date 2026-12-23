@@ -40,6 +40,7 @@ import type {
 import { APP_VERSION } from "../version.js";
 import type { LlmClient } from "./ai/client.js";
 import { generateAiExplanations } from "./ai/explanations.js";
+import { generateAiDeveloperSuggestions } from "./ai/suggestions.js";
 import { buildDeterministicReport } from "./report/deterministic.js";
 import { mergeRepositoryReportV1 } from "./report/merge.js";
 
@@ -282,11 +283,23 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 				report: preliminary,
 				llm: services.llm ?? null,
 			});
+			const transportFailed = generated.notes.some((note) =>
+				note.includes("LLM request failed"),
+			);
+			const suggestionResult = transportFailed
+				? { suggestions: [], notes: [] }
+				: await generateAiDeveloperSuggestions({
+						report: preliminary,
+						llm: services.llm ?? null,
+					});
 			store.setAiResult(id, {
 				status: generated.status,
 				explanations: generated.explanations,
+				suggestions: suggestionResult.suggestions,
 			});
-			for (const note of generated.notes) store.appendLog(id, note);
+			for (const note of [...generated.notes, ...suggestionResult.notes]) {
+				store.appendLog(id, note);
+			}
 		}
 		store.update(id, {
 			lifecycle: "DONE",
