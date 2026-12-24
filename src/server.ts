@@ -2,7 +2,8 @@ import { createApp } from "./api/app.js";
 import { createDefaultLlmClient } from "./engine/ai/client.js";
 import { createAnalysisEngine } from "./engine/engine.js";
 import { PREVIEW_PORTS } from "./jobs/preview.js";
-import { InMemoryJobStore } from "./jobs/store.js";
+import { reconcilePersistedJobs } from "./jobs/recovery.js";
+import { createJobStoreFromEnv } from "./jobs/store-factory.js";
 import {
 	DEVELOPMENT_SANDBOX,
 	DockerSandboxProvider,
@@ -17,16 +18,36 @@ if (swept > 0)
 		`removed ${swept} leftover sandbox container(s) from an earlier run`,
 	);
 
+const store = createJobStoreFromEnv(process.env);
+const recovery = reconcilePersistedJobs(store);
+if (
+	recovery.interrupted > 0 ||
+	recovery.expiredPreviews > 0 ||
+	recovery.purged > 0
+) {
+	console.log(
+		`store recovery: ${recovery.interrupted} interrupted job(s) marked failed, ${recovery.expiredPreviews} preview(s) expired, ${recovery.purged} job(s) purged by retention`,
+	);
+}
+
 const engine = createAnalysisEngine({
-	store: new InMemoryJobStore(),
+	store,
 	provider,
 	memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
 	preview: { publishedPorts: PREVIEW_PORTS },
 	llm: createDefaultLlmClient(),
 });
+const purgeTimer = setInterval(() => {
+	const purged = store.purgeExpired();
+	if (purged > 0)
+		console.log(`store retention: purged ${purged} expired job(s)`);
+}, 60_000);
+purgeTimer.unref?.();
 
-const accessControl = createAccessControlFromEnv(process.env, () =>
-	engine.listJobs(),
+const accessControl = createAccessControlFromEnv(
+	process.env,
+	() => engine.listJobs(),
+	store,
 );
 if (!accessControl.hasApiKeys()) {
 	console.warn(

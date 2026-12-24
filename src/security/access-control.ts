@@ -26,12 +26,20 @@ export const DEFAULT_ACCESS_POLICY: AccessPolicy = {
 	globalConcurrentJobs: 5,
 };
 
+export interface AccessStateStore {
+	getJobOwner(jobId: string): string | null;
+	setJobOwner(jobId: string, clientId: string): void;
+	getKillSwitch(): boolean;
+	setKillSwitch(active: boolean): boolean;
+}
+
 export interface AccessControlOptions {
 	auth: AuthConfig;
 	adminTokenHash?: Buffer | null;
 	policy?: AccessPolicy;
 	clock?: () => number;
 	getJobs: () => Job[];
+	state?: AccessStateStore;
 }
 
 export interface AuthSuccess {
@@ -127,12 +135,14 @@ export function accessPolicyFromEnv(
 export function createAccessControlFromEnv(
 	env: NodeJS.ProcessEnv,
 	getJobs: () => Job[],
+	state?: AccessStateStore,
 ): AccessControl {
 	return new AccessControl({
 		auth: authConfigFromEnv(env),
 		adminTokenHash: adminTokenFromEnv(env),
 		policy: accessPolicyFromEnv(env),
 		getJobs,
+		state,
 	});
 }
 
@@ -142,10 +152,11 @@ export class AccessControl {
 	private readonly policy: AccessPolicy;
 	private readonly clock: () => number;
 	private readonly getJobs: () => Job[];
+	private readonly state?: AccessStateStore;
 	private readonly requestTimes = new Map<string, number[]>();
 	private readonly jobStartTimes = new Map<string, number[]>();
-	private readonly jobOwners = new Map<string, string>();
-	private killSwitchActive = false;
+	private readonly fallbackOwners = new Map<string, string>();
+	private fallbackKillSwitch = false;
 
 	constructor(options: AccessControlOptions) {
 		this.auth = options.auth;
@@ -153,6 +164,7 @@ export class AccessControl {
 		this.policy = options.policy ?? DEFAULT_ACCESS_POLICY;
 		this.clock = options.clock ?? Date.now;
 		this.getJobs = options.getJobs;
+		this.state = options.state;
 		const adminHash = this.adminTokenHash;
 		if (
 			adminHash &&
@@ -185,12 +197,13 @@ export class AccessControl {
 	}
 
 	isKillSwitchActive(): boolean {
-		return this.killSwitchActive;
+		return this.state ? this.state.getKillSwitch() : this.fallbackKillSwitch;
 	}
 
 	setKillSwitch(active: boolean): boolean {
-		this.killSwitchActive = active;
-		return this.killSwitchActive;
+		if (this.state) return this.state.setKillSwitch(active);
+		this.fallbackKillSwitch = active;
+		return this.fallbackKillSwitch;
 	}
 
 	consumeRequest(clientId: string): LimitResult {
@@ -219,7 +232,7 @@ export class AccessControl {
 	}
 
 	beginJob(clientId: string): JobReservationResult {
-		if (this.killSwitchActive) {
+		if (this.isKillSwitchActive()) {
 			return { ok: false, status: 503, error: "kill switch active" };
 		}
 		const active = this.activeJobs();
@@ -231,7 +244,7 @@ export class AccessControl {
 			};
 		}
 		const ownedActive = active.filter(
-			(job) => this.jobOwners.get(job.id) === clientId,
+			(job) => this.getOwner(job.id) === clientId,
 		);
 		if (ownedActive.length >= this.policy.concurrentJobsPerClient) {
 			return {
@@ -268,7 +281,7 @@ export class AccessControl {
 			commit: (jobId: string) => {
 				if (settled) return;
 				settled = true;
-				this.jobOwners.set(jobId, clientId);
+				this.setOwner(jobId, clientId);
 			},
 			rollback: () => {
 				if (settled) return;
@@ -283,14 +296,27 @@ export class AccessControl {
 	}
 
 	ownsJob(clientId: string, jobId: string): boolean {
-		return this.jobOwners.get(jobId) === clientId;
+		return this.getOwner(jobId) === clientId;
+	}
+
+	private getOwner(jobId: string): string | null {
+		return this.state
+			? this.state.getJobOwner(jobId)
+			: (this.fallbackOwners.get(jobId) ?? null);
+	}
+
+	private setOwner(jobId: string, clientId: string): void {
+		if (this.state) this.state.setJobOwner(jobId, clientId);
+		else this.fallbackOwners.set(jobId, clientId);
 	}
 
 	private activeJobs(): Job[] {
 		const jobs = this.getJobs();
-		const known = new Set(jobs.map((job) => job.id));
-		for (const jobId of this.jobOwners.keys()) {
-			if (!known.has(jobId)) this.jobOwners.delete(jobId);
+		if (!this.state) {
+			const known = new Set(jobs.map((job) => job.id));
+			for (const jobId of this.fallbackOwners.keys()) {
+				if (!known.has(jobId)) this.fallbackOwners.delete(jobId);
+			}
 		}
 		const now = this.clock();
 		return jobs.filter((job) => this.isActiveJob(job, now));
