@@ -16,7 +16,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Job model: lifecycle, outcome and report types | Defined |
 | In-memory job store | Working; jobs are lost when the process restarts |
 | Sandbox provider interface | Defined and implemented for Docker |
-| Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary |
+| Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary. F7.1 provider evaluation recommends Modal Sandboxes VM runtime (proposed D23) with E2B Cloud as fallback; no production provider is implemented yet — see [hosted sandbox provider evaluation](docs/provider-evaluation.md) |
 | HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
 | Website | Working against the API |
 | Report model | Versioned v1 report at `GET /jobs/:id/report` merges deterministic repository findings with setup/runtime observations, resources and preview state; available after `DONE`/`EXPIRED` (including failed runs). Web report and MCP `get_job_result` consume it; legacy `/jobs/:id/result` remains DONE-only. Issues and warnings are derived deterministically with stable codes, confirmed vs unconfirmed states and evidence. Evidence references are audited across all sections and shown per section in the report UI. Optional AI explanations (schema 1.2.0) give a validated, evidence-grounded overview, architecture and failure/partial-run explanation with a dedicated AI section; disabled by default, and unavailable reasons are recorded without fabricated text. Developer notes combine deterministic evidence-backed facts (files to inspect, recorded commands, setup/environment/contribution guidance, unverified assumptions, validation outcome) with clearly labelled AI suggestions under `Suggestions (never executed)`; suggestions are never run automatically |
@@ -70,6 +70,10 @@ DRY_RUNN_LLM_API_KEY=... npm run dev
 
 Optional settings: `DRY_RUNN_LLM_MODEL` (default `gpt-4o-mini`) and `DRY_RUNN_LLM_BASE_URL` (default `https://api.openai.com/v1`). The host service alone calls the provider; the sandbox never receives the key or a route to it. Only bounded report findings and a redacted log tail are sent, responses are strictly validated against report evidence (unknown commands, env vars, evidence, measurements or execution claims are rejected and dropped), and prompts/raw responses are never stored. Missing credentials, provider errors or invalid output leave the deterministic report intact with `aiStatus` unavailable and a reason. When configured, one additional bounded call proposes 1–3 developer-note suggestions through the same grounding validator; they are labelled `suggestion` in the payload and shown under **Suggestions (never executed)** in the Developer notes section. Deterministic fact notes are always derived without AI. Live provider testing is gated behind `LLM_LIVE_TEST=1` with the same credentials. Suggestions are never executed; there is no repair loop in this phase.
 
+## Hosted sandbox direction
+
+No production sandbox provider is implemented yet. The local Docker container is development-only and must not be treated as production isolation. F7.1 compared Modal Sandboxes, E2B Cloud, Fly.io Machines and AWS Fargate against spec §11.5/§12 and proposes **Modal Sandboxes with the hardware-virtualized VM runtime** as the primary E7 provider, with **E2B Cloud** as fallback; this needs owner acceptance before F7.2 and live account limits/pricing still need verification. See the [provider evaluation](docs/provider-evaluation.md) and proposed D23 in `docs/decisions.md`.
+
 ## Preview policy
 
 Previews are local only for now. Each preview is published on `127.0.0.1` and nothing else, so it is not reachable from your network or the internet. There is no preview domain, public URL or TLS yet; that work stays open and is tracked separately.
@@ -110,4 +114,4 @@ tests/         unit tests
 
 ## Security note
 
-The service is designed to run code from repositories you have not chosen to install, so that code must be treated as untrusted. Nothing from a repository runs today. Before any real repository code is executed, it needs an isolated sandbox with time and resource limits, restricted network access and no access to user credentials.
+The service runs code from repositories you have not chosen to install, so that code must be treated as untrusted. Today repository code runs only in the local development Docker sandbox; that container is not a production isolation boundary. Production untrusted-code execution requires the hosted sandbox, network/resource limits, secret handling and boundary validation tracked in E7 (proposed D23 recommends Modal Sandboxes with the VM runtime, pending owner acceptance and live validation).

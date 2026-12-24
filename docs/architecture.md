@@ -29,7 +29,8 @@ The MCP server (`src/mcp/`) is a second adapter. It calls the HTTP API over `fet
 | `src/engine/engine.ts` | `createAnalysisEngine`, `startJob`, `getJob`, URL validation, clone → detect → install → build → measure → preview → report orchestration | import HTTP, MCP or web code |
 | `src/jobs/` | `Job`/`JobReport` model, lifecycle and outcome values, in-memory store | know about HTTP or MCP |
 | `src/detect/` | deterministic setup plan from repository files | call a sandbox or an API |
-| `src/sandbox/` | provider interface, Docker provider, stream decoding | know about jobs, reports or transport |
+| `src/sandbox/` | provider interface, Docker development provider, stream decoding; planned production provider behind the same interface (F7.2, proposed D23) | know about jobs, reports or transport |
+| `docs/provider-evaluation.md` | F7.1 provider evaluation, requirements matrix, recommendation and dated primary sources | claim live pricing/limits without account verification |
 | `src/jobs/ram.ts`, `src/jobs/preview.ts` | measurement and preview policy | import adapters |
 | `src/report/schema.ts` | versioned report contract (F1.2) and evidence audit (F6.6) | import anything |
 | `src/engine/report/` | bounded sandbox file reader, deterministic `RepositoryReportV1` base (F6.1), read-time merge with job observations (F6.2), deterministic issue derivation (F6.4), deterministic developer-note facts (F6.5) and evidence population (F6.6) | import adapters, call the LLM, read secrets |
@@ -60,6 +61,14 @@ POST /jobs {repoUrl}
 ```
 
 Retrieval is read-only: `GET /jobs/:id`, `GET /jobs/:id/result` and `GET /jobs/:id/report` all go through the engine, which delegates to the store. `/jobs/:id/report` (F6.2) merges the stored deterministic base with the current legacy `JobReport` at read time, so `DONE`/`EXPIRED` reports (including preview expiry cleanup) reflect current observations, and derives deterministic issues/warnings with confirmed vs untested states (F6.4); every Reported field, step, measurement, issue and note carries bounded, repo-relative evidence or an explicit unavailable/inferred note, checked by `auditReportEvidence` (F6.6). The web report screen exposes per-section evidence disclosures and MCP `get_job_result` reads the same report. `/result` remains the legacy `JobReport` and is DONE-only. F6.3 runs optional AI explanations once at finish, host-side, on the provisional merged report; F6.5 runs one bounded `notes` call for developer-note suggestions with the same grounding validation (transport failure skips suggestions). Only validated explanation/suggestion text and report evidence references are stored in the job store's AI result, not prompts or raw responses. `GET /report` merges that stored AI result with deterministic developer-note facts (or its unavailable status/reason) at read time; suggestions are never executed. The sandbox has no credentials or route to the LLM provider, and the deterministic base/report modules never call the LLM.
+
+## Hosted sandbox direction (F7.1, proposed D23)
+
+The local Docker provider remains **development-only** and is not a production isolation boundary. F7.1 evaluated Modal Sandboxes, E2B Cloud, Fly.io Machines and AWS Fargate against spec §11.5 and §12.1–§12.4; the full matrix and primary sources are in [`docs/provider-evaluation.md`](./provider-evaluation.md).
+
+Proposed [D23](./decisions.md) recommends **Modal Sandboxes with the hardware-virtualized VM runtime** (`runtime: "vm"`) behind the existing `SandboxProvider` interface, with **E2B Cloud** as the documented fallback, once the owner accepts the recommendation and confirms account limits/pricing. Fly Machines and AWS Fargate were rejected for the E7 MVP because they require us to build egress firewalling/proxying, preview auth/routing, cleanup and resource guardrails; they may be revisited for a later self-managed/enterprise path.
+
+This is a decision record only: no production provider, cloud account or compatibility change is implemented in F7.1. F7.2 implements the selected provider; F7.3/F7.4 configure network and resource limits; F7.6/F7.7 add auth/redaction; F7.8 validates the boundary before F7.9 enables hosted previews. Provider credentials stay host-side, and no repository code may receive them.
 
 ## Enforcement
 
@@ -97,6 +106,7 @@ These are static import checks, so a violation fails the suite rather than being
 - The MCP adapter depends on the HTTP API being reachable; that is deliberate for process isolation (D22) and is why it takes a base URL.
 - Job state is in memory (audit §3), so a restart loses jobs; the engine boundary does not fix that and does not pretend to.
 - Per-step timeouts (5/10/10 min) and the 256 KiB per-command output cap are uncalibrated development constants (F4.3); they are not production-validated limits.
+- No production sandbox provider is implemented yet; F7.1 recommends Modal VM runtime (proposed D23) pending owner acceptance, and local Docker remains development-only.
 
 ## Out of scope in F1.6
 
