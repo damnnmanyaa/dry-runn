@@ -398,3 +398,44 @@ describe("AI developer suggestions", () => {
 		expect(auditReportEvidence(merged)).toEqual([]);
 	});
 });
+
+describe("F7.7 shared redaction in AI suggestions", () => {
+	it("redacts report facts, prompts and suggestion output using shared rules", async () => {
+		const report = sampleReport();
+		report.overview.purpose = verified("Deploy with token=prompt-secret", [
+			evidence("documentation", "README.md", "API_KEY=evidence-secret"),
+		]);
+		report.architecture.tree = verified(
+			{ name: "repo", path: "", type: "directory", children: [] },
+			[evidence("observation", null, "Authorization: Bearer tree-secret")],
+		);
+		report.developerNotes = [
+			{
+				text: "Inspect `src/index.ts`: deploy token=fact-secret",
+				kind: "fact",
+				evidence: [evidence("file", "src/index.ts")],
+			},
+		];
+		const llm = new FakeLlmClient((request) => {
+			expect(request.user).not.toContain("prompt-secret");
+			expect(request.user).not.toContain("evidence-secret");
+			expect(request.user).not.toContain("tree-secret");
+			expect(request.user).not.toContain("fact-secret");
+			expect(request.user).toContain("[redacted]");
+			const candidates = payloadOf(request).evidenceCandidates;
+			return responseWith(
+				request,
+				"Consider using password=model-suggestion-secret carefully.",
+				[candidates[0] as Evidence],
+			);
+		});
+		const result = await generateAiDeveloperSuggestions({ report, llm });
+		expect(result.suggestions).toHaveLength(1);
+		const output = JSON.stringify(result.suggestions);
+		expect(output).not.toContain("model-suggestion-secret");
+		expect(output).not.toContain("prompt-secret");
+		expect(output).not.toContain("tree-secret");
+		expect(output).not.toContain("fact-secret");
+		expect(output).toContain("[redacted]");
+	});
+});

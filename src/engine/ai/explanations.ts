@@ -12,6 +12,7 @@ import {
 	unavailable,
 	verified,
 } from "../../report/schema.js";
+import { redactText, redactValue } from "../../security/redaction.js";
 import type { AiTarget, LlmClient, LlmRequest } from "./client.js";
 
 export const AI_LIMITS = {
@@ -50,7 +51,8 @@ export async function generateAiExplanations(input: {
 	report: RepositoryReportV1;
 	llm: LlmClient | null;
 }): Promise<GeneratedAiResult> {
-	const { report, llm } = input;
+	const llm = input.llm;
+	const report = redactValue(input.report);
 	if (!llm) {
 		const note =
 			"AI explanations are not configured (no provider credentials); the deterministic report is complete.";
@@ -283,13 +285,13 @@ function buildPrompt(
 	const environmentVariables = [
 		...new Set(report.environment.variables.map((variable) => variable.name)),
 	];
-	const payload = {
+	const payload = redactValue({
 		target: target.target,
 		commands,
 		environmentVariables,
 		...target.data,
 		evidenceCandidates: target.evidenceCandidates,
-	};
+	});
 	const system = [
 		"You are an optional explanation layer for Dry-runn.",
 		`Write a concise explanation for the "${target.target}" report target using only the supplied repository evidence.`,
@@ -359,7 +361,7 @@ function validateResponse(
 	if (typeof record.text !== "string") {
 		return { ok: false, reason: "response text must be a string" };
 	}
-	const text = record.text.trim();
+	const text = redactText(record.text).trim();
 	if (text.length === 0) {
 		return { ok: false, reason: "response text is empty" };
 	}
@@ -659,19 +661,10 @@ function normalizeCommand(command: string): string {
 function boundedLogTail(lines: string[]): string[] {
 	return lines
 		.slice(-AI_LIMITS.maxLogTailLines)
-		.map((line) => redactSecrets(line).slice(0, AI_LIMITS.maxLogLineChars));
-}
-
-function redactSecrets(value: string): string {
-	return value
-		.replace(
-			/((?:password|passwd|secret|token|api[_-]?key|credential)[A-Za-z0-9_-]*\s*[=:]\s*)\S+/gi,
-			"$1[redacted]",
-		)
-		.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]");
+		.map((line) => redactText(line).slice(0, AI_LIMITS.maxLogLineChars));
 }
 
 export function safeError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
-	return redactSecrets(message).slice(0, 200);
+	return redactText(message).slice(0, 200);
 }

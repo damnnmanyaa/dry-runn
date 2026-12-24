@@ -8,6 +8,7 @@ import {
 import type { AnalysisEngine } from "../engine/engine.js";
 import { JobNotFoundError } from "../jobs/store.js";
 import type { Job } from "../jobs/types.js";
+import { redactText, redactValue } from "../security/redaction.js";
 
 export interface AppDependencies {
 	engine: AnalysisEngine;
@@ -130,7 +131,9 @@ function streamJobEvents(
 
 	const send = (event: string, data: unknown): void => {
 		if (closed) return;
-		res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+		res.write(
+			`event: ${event}\ndata: ${JSON.stringify(redactValue(data))}\n\n`,
+		);
 	};
 
 	const emitStatus = (job: Job): void => {
@@ -191,10 +194,11 @@ async function readJson(
 }
 
 function message(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	const text = error instanceof Error ? error.message : String(error);
+	return redactText(text);
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
 	res.writeHead(status, { "content-type": "application/json" });
-	res.end(JSON.stringify(body));
+	res.end(JSON.stringify(redactValue(body)));
 }

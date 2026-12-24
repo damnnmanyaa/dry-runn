@@ -3,6 +3,7 @@ import type {
 	Evidence,
 	RepositoryReportV1,
 } from "../../report/schema.js";
+import { redactText, redactValue } from "../../security/redaction.js";
 import type { LlmClient, LlmRequest } from "./client.js";
 import {
 	buildGroundingContext,
@@ -28,7 +29,8 @@ export async function generateAiDeveloperSuggestions(input: {
 	report: RepositoryReportV1;
 	llm: LlmClient | null;
 }): Promise<GeneratedSuggestions> {
-	const { report, llm } = input;
+	const llm = input.llm;
+	const report = redactValue(input.report);
 	if (!llm || !hasRepositoryFindings(report)) {
 		return { suggestions: [], notes: [] };
 	}
@@ -81,7 +83,7 @@ function buildRequest(
 	evidenceCandidates: Evidence[],
 ): LlmRequest {
 	const existingFacts = facts.slice(0, 10).map((text) => text.slice(0, 220));
-	const payload = {
+	const payload = redactValue({
 		target: "developer_notes",
 		commands: [...context.knownCommands].slice(0, 20),
 		environmentVariables: report.environment.variables
@@ -138,7 +140,7 @@ function buildRequest(
 			})),
 		},
 		evidenceCandidates,
-	};
+	});
 	const system = [
 		"You are an optional developer-note suggestion layer for Dry-runn.",
 		"Propose 1-3 concise, actionable developer suggestions grounded only in the supplied deterministic report evidence.",
@@ -204,7 +206,7 @@ function validateSuggestions(
 			notes.push(`ai: developer suggestion dropped: ${lastRejection}`);
 			continue;
 		}
-		const text = record.text.trim();
+		const text = redactText(record.text).trim();
 		if (text.length === 0) {
 			lastRejection = "suggestion text is empty";
 			notes.push(`ai: developer suggestion dropped: ${lastRejection}`);
