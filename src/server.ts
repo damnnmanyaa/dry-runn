@@ -4,15 +4,27 @@ import { createAnalysisEngine } from "./engine/engine.js";
 import { PREVIEW_PORTS } from "./jobs/preview.js";
 import { reconcilePersistedJobs } from "./jobs/recovery.js";
 import { createJobStoreFromEnv } from "./jobs/store-factory.js";
-import {
-	DEVELOPMENT_SANDBOX,
-	DockerSandboxProvider,
-} from "./sandbox/docker.js";
+import { DEVELOPMENT_SANDBOX } from "./sandbox/docker.js";
+import { createSandboxProviderFromEnv } from "./sandbox/select.js";
 import { createAccessControlFromEnv } from "./security/access-control.js";
+import { redactText } from "./security/redaction.js";
 
 const port = Number(process.env.PORT ?? 3000);
-const provider = new DockerSandboxProvider({ publishedPorts: PREVIEW_PORTS });
-const swept = await provider.destroyAll().catch(() => 0);
+const { provider, kind: sandboxProviderKind } =
+	await createSandboxProviderFromEnv(process.env, PREVIEW_PORTS);
+console.log(
+	sandboxProviderKind === "modal"
+		? "sandbox provider: modal (VM runtime; isolation still requires F7.8 validation before production use)"
+		: "sandbox provider: docker (local development only; not a production isolation boundary)",
+);
+let swept = 0;
+try {
+	swept = (await provider.destroyAll?.()) ?? 0;
+} catch (error) {
+	console.error(
+		`leftover sandbox sweep failed: ${redactText(error instanceof Error ? error.message : String(error))}`,
+	);
+}
 if (swept > 0)
 	console.log(
 		`removed ${swept} leftover sandbox container(s) from an earlier run`,

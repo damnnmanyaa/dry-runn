@@ -252,6 +252,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		};
 		const runtime = patch.runtime ?? currentRuntime;
 		let cleanup: RuntimeCleanup | null = null;
+		let directCleanupFailure: string | null = null;
 		if (sandbox) {
 			const handle = sandbox;
 			sandbox = undefined;
@@ -260,10 +261,25 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 					graceMs: services.preview?.shutdownGraceMs,
 				});
 			} else {
-				await provider.destroy(handle).catch(() => undefined);
+				try {
+					await provider.destroy(handle);
+				} catch (error) {
+					directCleanupFailure =
+						error instanceof Error ? error.message : String(error);
+				}
 			}
 		}
 		const reportPatch: Partial<JobReport> & { summary: string } = { ...patch };
+		if (directCleanupFailure) {
+			store.appendLog(
+				id,
+				`sandbox cleanup: sandbox not destroyed (${directCleanupFailure})`,
+			);
+			reportPatch.errors = [
+				...(reportPatch.errors ?? currentReport().errors),
+				`sandbox cleanup failed: ${directCleanupFailure}`,
+			];
+		}
 		if (runtime) {
 			const finalCleanup = runtime.cleanup ?? cleanup;
 			reportPatch.runtime = finalCleanup

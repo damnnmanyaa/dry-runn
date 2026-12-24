@@ -1,8 +1,12 @@
 # Hosted sandbox provider evaluation (F7.1)
 
-**Status:** evaluation for proposed [D23](./decisions.md#d23-use-modal-sandboxes-vm-runtime-as-the-primary-hosted-sandbox-provider) — owner acceptance required before F7.2 starts.
+**Status:** [D23](./decisions.md#d23-use-modal-sandboxes-vm-runtime-as-the-primary-hosted-sandbox-provider) accepted by the owner on 2026-12-24; F7.2 implements the Modal VM runtime adapter. No live account exists yet, so pricing/quota/region claims remain unverified until the live gated tests run.
 **Date of research:** 2026-12-03.
 **Scope:** choose the production sandbox direction for E7 (spec §11.5, §12.1–12.4, D21). No accounts were created, no infrastructure was provisioned, no provider code was written, and no provider pricing or quotas were tested against a live account. All vendor claims below are from public primary documentation accessed on 2026-12-03; they remain **unverified** until confirmed in a real account during F7.2/F7.8.
+
+## F7.2 implementation status
+
+F7.2 implements `ModalSandboxProvider` behind `SandboxProvider` with `runtime: "vm"`, a registry image from `DRY_RUNN_MODAL_IMAGE`, provider-default region (no region pin), host-side `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, encrypted tunnels for the published preview ports, managed tags for startup `destroyAll` cleanup, and no host mounts, secrets, env or OIDC identity token passed to the sandbox. Fake-client contract tests cover create/exec/stats/exposePort/destroy/cleanup; a live provider test is gated by `MODAL_LIVE_TEST=1` plus credentials and skipped without them. Resource defaults (2 CPU cores, 4096 MiB, 60-minute sandbox lifetime) are provisional until F7.4 sets final limits. This is an implemented adapter, not a production-isolation claim: F7.3 network restrictions, F7.4 limits and F7.8 boundary validation remain open.
 
 ## Requirements used for the comparison
 
@@ -91,7 +95,7 @@ From spec §11.5 and §12.1–§12.4:
 - Running repo jobs/previews would require ECS task definitions/services, ECR images, VPC/subnets, security groups/NACLs for egress allowlists, IAM, load balancer/ingress auth and task/log cleanup; billing has a 1-minute minimum and additional service costs.
 - Strong AWS-native enterprise option later, but too much infrastructure/operational surface for this solo-student E7 MVP. Rejected for now.
 
-## Recommendation (proposed D23)
+## Recommendation (accepted D23)
 
 **Adopt Modal Sandboxes with the hardware-virtualized VM runtime (`runtime: "vm"`) as the primary production sandbox provider for E7, implemented in F7.2 behind the existing `SandboxProvider` interface. Keep E2B Cloud as the documented fallback if owner review, account/billing, region availability, image flow, custom-domain cost or live validation rules Modal out. Keep the local Docker provider as development-only and do not present it as production isolation.**
 
@@ -103,19 +107,19 @@ Reasons:
 4. **Cost and plan path is clear enough to start:** per-second CPU/memory/egress rates and Starter credits are published; custom domains are a known Team/Enterprise decision for F7.9 rather than a hidden assumption.
 5. **Less custom infrastructure than Fly/Fargate:** provider SDK/image/lifecycle and secure tunnels cover the core; we still own application auth/quotas (F7.6), persistence (F7.5), redaction (F7.7), policies and validation.
 
-**Acceptance conditions before F7.2 starts:**
+**Acceptance conditions (status after owner acceptance 2026-12-24):**
 
-- Owner accepts D23 (or selects E2B fallback); confirm a test workspace/account and budget/spend cap without committing credentials.
-- Confirm in the account: VM runtime and region availability, pricing/billing alignment, image build/registry path for our Node 24 + Python 3.11 sandbox image, sandbox timeout/resource limits, egress policy behaviour, provider tunnel/preview flow, and service quota/rate limits.
-- Confirm D23 remains Proposed until owner acceptance; no account secrets committed; F7.2 can begin only after acceptance.
+- Owner accepted D23 (Modal VM runtime) and chose fake-client tests until an account exists, a configurable registry image reference, and provider-default region. Test workspace/account ownership and spend cap remain to be created/confirmed without committing credentials.
+- Still to confirm in the account before relying on live runs: VM runtime and region availability, pricing/billing alignment, image registry push/pull path for our Node 24 + Python 3.11 sandbox image, sandbox timeout/resource limits, egress policy behaviour, provider tunnel/preview flow, and service quota/rate limits.
+- No account secrets committed; live provider tests stay gated/skipped until credentials exist.
 - F7.3/F7.4/F7.8/F7.9 must validate the provider controls with gated tests; vendor claims are not accepted as proof.
 
 ## Unresolved product inputs
 
 Record these with the owner before/while implementing E7:
 
-1. **Provider acceptance:** Modal primary vs E2B fallback; test account/workspace ownership and credentials.
-2. **Regions/data residency:** preferred region(s); whether US/EU/APAC residency is required.
+1. **Provider acceptance:** Resolved — Modal VM runtime accepted; test account/workspace ownership, budget/spend cap and live credentials/image push access remain open before live runs.
+2. **Regions/data residency:** Resolved for F7.2 — use the provider default region; confirm during live account validation whether a specific region/residency pin is needed.
 3. **Network:** exact allowed GitHub/registry/mirror hostnames and whether BYOP/proxy is required (F7.3).
 4. **Limits:** default and maximum CPU/memory/disk/job-time/repository-size caps; spend limits (F7.4).
 5. **Preview:** use provider tunnel/connect token URL first or pay for custom domain plan; exact lifetime inside 25–30 min, domain/DNS/TLS owner (F7.9).
