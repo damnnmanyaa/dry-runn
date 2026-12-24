@@ -139,18 +139,23 @@ This document records product and architecture decisions agreed for Dry-runn. It
 
 ## D11. Add authentication and abuse/cost controls
 
-**Status:** Proposed
+**Status:** Accepted
 
-**Decision:** Require API-key authentication for service access. Enforce per-user quotas and rate limits, a global cap on concurrent sandboxes, and an operator kill switch that can stop new jobs and terminate active sandboxes.
+**Decision:** Require API-key authentication for job routes and enforce per-key quotas/rate limits, a global concurrent-job cap, and an operator kill switch. Owner decisions (2026-12-24):
+
+- **Auth flow:** HTTP and MCP send `Authorization: Bearer <api-key>`; `/jobs` and `/jobs/*` are protected. `/`, static assets, `/health` and `/status` stay public. The web page prompts for an API key, keeps it in tab-scoped `sessionStorage`, and sends it as a Bearer token; MCP reads `DRY_RUNN_API_KEY`. Job ownership is enforced: a client sees only jobs it started (other job ids return 404).
+- **Key lifecycle:** Owner-configured labeled keys via `DRY_RUNN_API_KEYS` (JSON object mapping client label to API key, e.g. `{"local":"<long random key>"}`). Keys are hashed in memory, never logged or stored in reports; rotation is add/remove + restart. No self-service issuance UI or persistent key registry in F7.6.
+- **Quotas/rate limits (defaults, env-configurable):** per key 2 concurrent jobs, 20 job starts per rolling hour and 60 API requests per rolling minute; global cap 5 concurrent jobs. Exceeded per-key limits return 429 with `Retry-After` seconds; global cap and kill switch return 503 `{"error":…}`. Rolling windows reset by elapsed time; invalid job requests roll back quota reservations; concurrency counts running jobs and jobs with live previews until they expire. Env overrides: `DRY_RUNN_QUOTA_CONCURRENT_JOBS_PER_KEY`, `DRY_RUNN_QUOTA_JOBS_PER_HOUR`, `DRY_RUNN_JOB_QUOTA_WINDOW_SECONDS`, `DRY_RUNN_RATE_LIMIT_REQUESTS_PER_MINUTE`, `DRY_RUNN_RATE_LIMIT_WINDOW_SECONDS`, `DRY_RUNN_CONCURRENT_JOBS_GLOBAL`.
+- **Kill switch:** Owner/operator uses a separate `DRY_RUNN_ADMIN_TOKEN` via `GET`/`POST /admin/kill-switch` (`{"active": boolean}`). Activation blocks new job creation with 503; in-flight jobs continue to finish and clean up normally; status/report/log reads remain available; deactivation resumes new jobs. State is in-memory (restart resets off) until F7.5 persistence. If the admin token is unset, the endpoint is locked (401).
 
 **Tradeoffs:**
 
-- Authentication and quotas reduce anonymous abuse and give the operator a control surface, but add key issuance, storage, rotation, and support work.
-- Per-user controls are fairer than a single global limit, but quota values and reset policy require product input and observed costs.
-- A global concurrency cap protects the service from bursts, but can queue legitimate jobs.
-- A kill switch limits incident impact, but its operator workflow and blast radius must be designed carefully.
+- Authentication and quotas reduce anonymous abuse and give the operator a control surface, but add key configuration, rotation, and support work.
+- Per-key controls are fairer than a single global limit; the chosen small defaults are provisional for a solo-student prototype and may need recalibration from observed costs.
+- A global concurrency cap protects the service from bursts, but can reject legitimate jobs (503).
+- Drain-mode kill switch avoids abrupt data loss and keeps cleanup simple; it does not forcibly terminate active sandboxes, which is a later hardening option if incident policy requires it.
 
-**Needs input:** Quota amounts, rate windows, key lifecycle, and who can activate the kill switch.
+**Follow-ups (not blocking F7.6):** self-service key issuance + persistent hashed key registry (F7.5), recalibrated quotas/rate windows, optional forced-termination kill-switch mode, and edge rate limiting for public `/health` and `/status`.
 
 ## D12. Restrict sandbox network egress
 
@@ -335,7 +340,7 @@ The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate agains
 ## Open decisions requiring product input
 
 - **Provider:** Accept proposed D23 (Modal Sandboxes VM runtime; E2B Cloud fallback) or choose another path before F7.2; confirm test account ownership and budget/spend cap.
-- **Abuse controls:** API-key lifecycle and exact quotas/rate windows; who can activate the kill switch.
+- **Abuse controls:** Resolved in D11/F7.6 — env-configured labeled Bearer keys (`DRY_RUNN_API_KEYS`), per-key defaults (2 concurrent jobs, 20 job starts/hour, 60 requests/min), global cap 5, admin-token drain-mode kill switch (`DRY_RUNN_ADMIN_TOKEN` / `/admin/kill-switch`). Remaining follow-ups: self-service issuance/persistent key registry (F7.5), recalibration from observed costs, optional forced-termination kill-switch mode, edge limits for public `/health` and `/status`.
 - **Network:** Exact approved GitHub and package-registry hostnames, and support for registry mirrors.
 - **Limits:** Exact CPU, memory, disk, repository-size, and setup-time caps. No provider pricing or limit values have been verified.
 - **Preview:** Exact lifetime inside 25–30 minutes; domain and URL implementation.

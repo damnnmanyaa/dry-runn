@@ -25,12 +25,14 @@ Implemented in `src/api/app.ts`; tests in `tests/api/app.test.ts` encode these s
 | `GET /style.css` | — | 200 `text/css` | — |
 | `GET /app.js` | — | 200 `text/javascript` | — |
 | `GET /health` | — | 200 `{"status":"ok"}` | — |
-| `POST /jobs` | `{"repoUrl": string}` | 202 `Job` | 400 `{"error": string}` |
-| `GET /jobs/:id` | — | 200 `Job` | 404 `{"error":"job not found"}`, 500 |
-| `GET /jobs/:id/result` | — | 200 `JobReport` when `lifecycle === "DONE"` | 404 `{"error":"result not ready"}`, 404 `{"error":"job not found"}`, 500 |
+| `POST /jobs` | `{"repoUrl": string}` | 202 `Job` | 400 `{"error": string}`, 401, 429, 503 |
+| `GET /jobs/:id` | — | 200 `Job` | 401, 404 `{"error":"job not found"}`, 500 |
+| `GET /jobs/:id/result` | — | 200 `JobReport` when `lifecycle === "DONE"` | 401, 404 `{"error":"result not ready"}`, 404 `{"error":"job not found"}`, 500 |
+| `GET /admin/kill-switch` | admin Bearer | 200 `{"active": boolean}` | 401 |
+| `POST /admin/kill-switch` | admin Bearer, `{"active": boolean}` | 200 `{"active": boolean}` | 400, 401 |
 | any other path | — | — | 404 `{"error":"not found"}` |
 
-The three page routes serve only the files listed above. `GET /index.html` is 404 by design.
+The three page routes serve only the files listed above. `GET /index.html` is 404 by design. Static files, `/health` and `/status` are public; `/jobs` and `/jobs/*` require `Authorization: Bearer <api-key>`; `/admin/kill-switch` requires the separate admin token.
 
 ### 1.2 `repoUrl` validation (preserved)
 
@@ -234,14 +236,16 @@ Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observati
 - Success: 202, after which the sandbox is destroyed.
 - The resulting lifecycle and outcome must be agreed before implementation. Options are adding a terminal lifecycle value (a breaking contract change) or mapping to `DONE` with a new outcome. Do not implement until the owner decides.
 
-### 3.5 Authentication and abuse controls — E7
+### 3.5 Authentication and abuse controls — E7 (implemented in F7.6)
 
-Not implemented; required shape:
+Implemented per accepted D11:
 
-- `Authorization: Bearer <api-key>` on every API route; missing or invalid → 401.
-- Quota or rate limit exceeded → 429 with `Retry-After` in seconds.
-- Global concurrency cap or kill switch → 503 with `{"error":…}`.
-- Values, key lifecycle and who may trip the kill switch are open decisions (D11) and are not chosen here.
+- **Routes:** static files, `/health` and `/status` are public; `POST /jobs` and all `/jobs/*` routes require `Authorization: Bearer <api-key>` (missing/invalid → 401 and `WWW-Authenticate: Bearer`). `/admin/kill-switch` requires `Authorization: Bearer <DRY_RUNN_ADMIN_TOKEN>`.
+- **Key config:** `DRY_RUNN_API_KEYS` is a JSON object mapping client labels to secrets, e.g. `{"local":"<long random key>","ci":"<another key>"}`. Keys are SHA-256 hashed in memory and compared with timing-safe equality; keys are never returned, logged or written to reports. Rotation is add/remove + restart. With no keys configured, all `/jobs` routes return 401. The admin token must differ from API keys.
+- **Ownership:** each job is owned by the client key that started it; other valid clients receive 404 `{"error":"job not found"}` for that job's status/result/report/events.
+- **Quotas/rate limits:** defaults per key are 2 concurrent jobs, 20 job starts per rolling hour and 60 API requests per rolling minute; global default is 5 concurrent jobs. Env overrides: `DRY_RUNN_QUOTA_CONCURRENT_JOBS_PER_KEY`, `DRY_RUNN_QUOTA_JOBS_PER_HOUR`, `DRY_RUNN_JOB_QUOTA_WINDOW_SECONDS`, `DRY_RUNN_RATE_LIMIT_REQUESTS_PER_MINUTE`, `DRY_RUNN_RATE_LIMIT_WINDOW_SECONDS`, `DRY_RUNN_CONCURRENT_JOBS_GLOBAL` (positive integers). Per-key rate/quota/concurrency failures return 429 with `Retry-After` integer seconds (`1` for concurrent-slot guidance; time until the rolling window frees for rate/quota); global concurrency returns 503. Invalid job requests roll back a job-quota reservation. Concurrency counts running jobs and DONE jobs with live previews until they expire.
+- **Kill switch (drain mode):** owner calls `GET /admin/kill-switch` to read state or `POST /admin/kill-switch` with `{"active":true|false}` using the admin Bearer token. While active, new `POST /jobs` returns 503 `{"error":"kill switch active"}`; in-flight jobs continue to completion/cleanup; existing status/report/log/event reads remain available for their owners; deactivation resumes new jobs. State is in memory and resets off on restart until F7.5; if `DRY_RUNN_ADMIN_TOKEN` is unset the endpoint is locked (401).
+- **Adapters:** the web page prompts for an API key, stores it in tab-scoped `sessionStorage`, sends Bearer headers on API/SSE calls, and keeps `/status` public. MCP `JobApiClient` sends `DRY_RUNN_API_KEY` as Bearer. Both receive 401/429/503 errors as `{"error": string}` (redacted errors per F7.7).
 
 ### 3.6 Request size limit — E4/E7
 
@@ -310,7 +314,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | `GET /jobs/:id/report` (v1) | E6 | Report model migration |
 | Report retained after `EXPIRED` | E6 | Fixes audit P5 |
 | `DELETE /jobs/:id` | E7 | Open semantics; owner decision first |
-| Auth, quotas, 401/429/503 | E7 | Values open (D11) |
+| Auth, quotas, rate limits, ownership, admin kill switch (401/429/503, env-configured multi-key, drain mode, web key prompt, MCP Bearer) | F7.6 (implemented) | Accepted D11 decisions implemented; keys/kill-switch state in memory until F7.5 |
 | Public preview policy | E7 | Depends on D9/D14 decisions |
 
 ## Out of scope

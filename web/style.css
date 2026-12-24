@@ -38,7 +38,8 @@ a:hover {
 
 button,
 input[type="url"],
-input[type="search"] {
+input[type="search"],
+input[type="password"] {
 	min-height: 2.75rem;
 }
 
@@ -111,7 +112,8 @@ input[type="url"][aria-invalid="true"]:focus-visible {
 	outline-color: var(--color-error);
 }
 
-input[type="url"] {
+input[type="url"],
+input[type="password"] {
 	flex: 1;
 	padding: var(--space-2) var(--space-3);
 	font: inherit;
@@ -119,6 +121,10 @@ input[type="url"] {
 	background: var(--color-surface);
 	border: var(--border-width) solid var(--color-border-strong);
 	border-radius: var(--radius-md);
+}
+
+input[type="url"] {
+	min-width: 0;
 }
 
 button {
@@ -139,6 +145,23 @@ button:hover {
 button:disabled {
 	cursor: wait;
 	opacity: 0.6;
+}
+
+button.secondary {
+	color: var(--color-text);
+	background: var(--color-surface-raised);
+	border-color: var(--color-border-strong);
+}
+
+button.secondary:hover {
+	color: var(--color-accent);
+	border-color: var(--color-accent);
+	background: var(--color-surface-raised);
+}
+
+.hint {
+	color: var(--color-text-muted);
+	margin: var(--space-1) 0 0;
 }
 
 .error {
@@ -563,6 +586,7 @@ mark {
 	}
 
 	.row input[type="url"],
+	.row input[type="password"],
 	.row button {
 		width: 100%;
 	}

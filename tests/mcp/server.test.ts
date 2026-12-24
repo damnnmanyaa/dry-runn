@@ -13,9 +13,14 @@ const npmRepo = {
 	},
 };
 
-async function connect(baseUrl: string) {
+async function connect(baseUrl: string, apiKey?: string | null) {
 	const server = await startTestServer(npmRepo);
-	const mcpServer = createMcpServer(new JobApiClient({ baseUrl }));
+	const mcpServer = createMcpServer(
+		new JobApiClient({
+			baseUrl,
+			apiKey: apiKey === undefined ? server.apiKey : apiKey,
+		}),
+	);
 	const [clientTransport, serverTransport] =
 		InMemoryTransport.createLinkedPair();
 	await mcpServer.connect(serverTransport);
@@ -44,8 +49,8 @@ describe("MCP server", () => {
 	});
 
 	it("starts a job, polls it and returns the report", async () => {
-		const { base } = await startTestServer(npmRepo);
-		const { client, close } = await connect(base);
+		const { base, apiKey } = await startTestServer(npmRepo);
+		const { client, close } = await connect(base, apiKey);
 		try {
 			const started = await client.callTool({
 				name: "start_repo_preview",
@@ -89,6 +94,21 @@ describe("MCP server", () => {
 			const content = result.content as { type: string; text?: string }[];
 			expect(content[0]).toMatchObject({ type: "text" });
 			expect(content[0]?.text).toContain("Report 1.2.0");
+		} finally {
+			await close();
+		}
+	});
+
+	it("reports missing API credentials as a tool error", async () => {
+		const { base } = await startTestServer(npmRepo);
+		const { client, close } = await connect(base, null);
+		try {
+			const result = await client.callTool({
+				name: "start_repo_preview",
+				arguments: { repoUrl: "https://github.com/owner/repo" },
+			});
+			expect(result.isError).toBe(true);
+			expect(JSON.stringify(result)).toContain("missing or invalid API key");
 		} finally {
 			await close();
 		}

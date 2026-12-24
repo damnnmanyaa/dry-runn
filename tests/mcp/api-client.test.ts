@@ -12,7 +12,10 @@ const npmRepo = {
 describe("JobApiClient", () => {
 	it("starts a job, reads its status and result", async () => {
 		const server = await startTestServer(npmRepo);
-		const client = new JobApiClient({ baseUrl: server.base });
+		const client = new JobApiClient({
+			baseUrl: server.base,
+			apiKey: server.apiKey,
+		});
 		try {
 			const job = await client.startRepoPreview(
 				"https://github.com/owner/repo",
@@ -44,9 +47,38 @@ describe("JobApiClient", () => {
 		}
 	});
 
+	it("requires the API key and sends it as a Bearer token", async () => {
+		const server = await startTestServer(npmRepo);
+		try {
+			const anonymous = new JobApiClient({
+				baseUrl: server.base,
+				apiKey: null,
+			});
+			await expect(
+				anonymous.startRepoPreview("https://github.com/owner/repo"),
+			).rejects.toMatchObject({
+				status: 401,
+				message: "missing or invalid API key",
+			});
+			const authenticated = new JobApiClient({
+				baseUrl: server.base,
+				apiKey: server.apiKey,
+			});
+			const job = await authenticated.startRepoPreview(
+				"https://github.com/owner/repo",
+			);
+			expect(job.lifecycle).toBe("QUEUED");
+		} finally {
+			await server.close();
+		}
+	});
+
 	it("surfaces the API error message and status", async () => {
 		const server = await startTestServer(npmRepo);
-		const client = new JobApiClient({ baseUrl: server.base });
+		const client = new JobApiClient({
+			baseUrl: server.base,
+			apiKey: server.apiKey,
+		});
 		try {
 			await expect(
 				client.startRepoPreview("https://gitlab.com/owner/repo"),

@@ -4,6 +4,7 @@ import { redactText, redactValue } from "../security/redaction.js";
 
 export interface JobApiClientOptions {
 	baseUrl?: string;
+	apiKey?: string | null;
 	fetchImpl?: typeof fetch;
 }
 
@@ -21,6 +22,7 @@ export class JobApiError extends Error {
 
 export class JobApiClient {
 	private readonly baseUrl: string;
+	private readonly apiKey: string | null;
 	private readonly fetchImpl: typeof fetch;
 
 	constructor(options: JobApiClientOptions = {}) {
@@ -29,6 +31,10 @@ export class JobApiClient {
 			process.env.DRY_RUNN_API ??
 			DEFAULT_API_BASE_URL
 		).replace(/\/+$/, "");
+		this.apiKey =
+			options.apiKey !== undefined
+				? options.apiKey
+				: (process.env.DRY_RUNN_API_KEY ?? null);
 		this.fetchImpl = options.fetchImpl ?? fetch;
 	}
 
@@ -52,10 +58,12 @@ export class JobApiClient {
 		path: string,
 		body?: unknown,
 	): Promise<T> {
+		const headers: Record<string, string> = {};
+		if (body !== undefined) headers["content-type"] = "application/json";
+		if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
 		const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
 			method,
-			headers:
-				body === undefined ? undefined : { "content-type": "application/json" },
+			headers: Object.keys(headers).length > 0 ? headers : undefined,
 			body: body === undefined ? undefined : JSON.stringify(body),
 		});
 		const payload = (await response.json().catch(() => ({}))) as Record<

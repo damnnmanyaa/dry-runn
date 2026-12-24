@@ -27,6 +27,7 @@ This project is in its first phase. It runs the selected repository in a local D
 | Runtime RAM & CPU | Working: measured over a bounded 1 s / 2-sample startup window after startup (peak current memory; Docker CPU counters when available), separate from setup RAM, with limit flags and honest unavailable reasons. No local runtime requirement is estimated |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
 | Secret redaction | Working: shared best-effort patterns replace credentials in logs, errors, reports, evidence details, AI prompts/results, SSE and MCP outputs with `[redacted]`; credential-bearing repo URLs are rejected; `.env` values are never read. Not a general secret scanner — see [report schema redaction notes](docs/report-schema.md) |
+| Authentication, quotas and kill switch | Working: Bearer API keys from `DRY_RUNN_API_KEYS` protect `/jobs*` with per-key ownership; defaults per key 2 concurrent jobs / 20 job starts/hour / 60 requests/min and global cap 5 concurrent jobs (env-configurable); web prompts for a key in tab session storage; MCP sends `DRY_RUNN_API_KEY`; admin token endpoint `/admin/kill-switch` blocks new jobs while active jobs drain |
 | Local preview | Local only: static sites and apps listening on ports 3000, 4173, 5000, 5173, 8000, 8080, 8081 or 4321, reachable at `127.0.0.1`, expires after 25 minutes, marked untrusted. Ports outside that published list are reported as not exposed, never published |
 | Sign-in, quotas and rate limits | Not built |
 | Benchmark and success-rate reporting | Not built |
@@ -44,8 +45,10 @@ Requires Node 24 or newer and Docker Desktop running.
 ```sh
 npm install
 npm run sandbox:image
-npm run dev
+DRY_RUNN_API_KEYS='{"local":"replace-with-a-long-random-key"}' npm run dev
 ```
+
+Job routes require an API key; without `DRY_RUNN_API_KEYS` they reject all requests. Open the page, paste the key into **API access**, and save it for the tab. To use the operator kill switch, also set a separate `DRY_RUNN_ADMIN_TOKEN`.
 
 `npm run sandbox:image` builds the `node:24-slim` image with git and Python 3 (with venv and pip) that each job runs in. Rebuild it when the Dockerfile or `docker/static-server.mjs` changes — for example after pulling the Python support or static runtime log change, the image must be rebuilt before those paths work.
 
@@ -59,7 +62,21 @@ Open http://localhost:3000, enter a public GitHub repository URL and press **Pre
 | `npm run typecheck` | Type-checks without emitting |
 | `npm run test` | Runs the unit tests |
 | `npm run lint` | Lints and checks formatting |
-| `npm run mcp` | Starts the MCP server over stdio (point it at the API with `DRY_RUNN_API`) |
+| `npm run mcp` | Starts the MCP server over stdio (point it at the API with `DRY_RUNN_API` and authenticate with `DRY_RUNN_API_KEY`) |
+
+## Authentication, quotas and kill switch
+
+`/jobs` and `/jobs/*` require `Authorization: Bearer <api-key>`. Configure labelled keys for the server via `DRY_RUNN_API_KEYS` as a JSON object mapping client labels to whitespace-free secrets (keys are hashed in memory and never logged or stored in reports; rotation is add/remove + restart):
+
+```sh
+DRY_RUNN_API_KEYS='{"local":"replace-with-a-long-random-key"}' npm run dev
+```
+
+- Public routes: `/`, static files, `/health`, `/status`. The web page prompts for a key, keeps it in tab-scoped `sessionStorage`, and sends it as a Bearer token (including authenticated SSE via fetch). MCP reads `DRY_RUNN_API_KEY`.
+- Ownership: each job belongs to the key that started it; other keys get 404 for that job's routes.
+- Defaults per key (env-configurable, rolling windows): 2 concurrent jobs, 20 job starts per hour, 60 API requests per minute; global cap 5 concurrent jobs. Env overrides: `DRY_RUNN_QUOTA_CONCURRENT_JOBS_PER_KEY`, `DRY_RUNN_QUOTA_JOBS_PER_HOUR`, `DRY_RUNN_JOB_QUOTA_WINDOW_SECONDS`, `DRY_RUNN_RATE_LIMIT_REQUESTS_PER_MINUTE`, `DRY_RUNN_RATE_LIMIT_WINDOW_SECONDS`, `DRY_RUNN_CONCURRENT_JOBS_GLOBAL`. Per-key limits return 429 with `Retry-After` seconds; the global cap and kill switch return 503. Invalid job requests do not consume job quota.
+- Kill switch (drain mode): set a separate `DRY_RUNN_ADMIN_TOKEN`; the owner toggles via `GET /admin/kill-switch` or `POST /admin/kill-switch` with `{"active":true|false}` and `Authorization: Bearer <admin token>`. While active, new jobs return 503; in-flight jobs finish and clean up normally, and existing status/report reads remain available. State is in memory and resets off on restart until persistent storage. If the admin token is unset, the endpoint is locked (401).
+- Limits of this phase: keys, ownership, counters and kill-switch state are in memory (no self-service issuance UI or persistent registry yet); `/health` and `/status` are unauthenticated and need edge rate limiting in hosted deployment (F7.8).
 
 ## Optional AI explanations
 
