@@ -5,13 +5,15 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import type { AnalysisEngine } from "../engine/engine.js";
+import { type AnalysisEngine, parseGitHubRepoUrl } from "../engine/engine.js";
 import { JobNotFoundError } from "../jobs/store.js";
 import type { Job } from "../jobs/types.js";
+import type { AccessControl } from "../security/access-control.js";
 import { redactText, redactValue } from "../security/redaction.js";
 
 export interface AppDependencies {
 	engine: AnalysisEngine;
+	accessControl: AccessControl;
 }
 
 const STATIC_FILES: Record<string, { path: string; type: string }> = {
@@ -23,7 +25,7 @@ const STATIC_FILES: Record<string, { path: string; type: string }> = {
 const WEB_DIR = new URL("../../web/", import.meta.url);
 
 export function createApp(deps: AppDependencies): Server {
-	const { engine } = deps;
+	const { engine, accessControl } = deps;
 	return createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter(Boolean);
@@ -41,7 +43,63 @@ export function createApp(deps: AppDependencies): Server {
 			if (req.method === "GET" && url.pathname === "/status") {
 				return send(res, 200, await engine.getStatus());
 			}
+			if (url.pathname === "/admin/kill-switch") {
+				if (!accessControl.isAdminAuthorized(req.headers.authorization)) {
+					return send(
+						res,
+						401,
+						{ error: "missing or invalid admin token" },
+						{ "WWW-Authenticate": "Bearer" },
+					);
+				}
+				if (req.method === "GET") {
+					return send(res, 200, {
+						active: accessControl.isKillSwitchActive(),
+					});
+				}
+				if (req.method === "POST") {
+					const body = await readJson(req);
+					if (typeof body.active !== "boolean") {
+						return send(res, 400, { error: "active must be a boolean" });
+					}
+					return send(res, 200, {
+						active: accessControl.setKillSwitch(body.active),
+					});
+				}
+				return send(res, 404, { error: "not found" });
+			}
+			const isJobsRoute =
+				url.pathname === "/jobs" || url.pathname.startsWith("/jobs/");
+			if (!isJobsRoute) return send(res, 404, { error: "not found" });
+
+			const auth = accessControl.authenticate(req.headers.authorization);
+			if (!auth.ok) {
+				return send(
+					res,
+					401,
+					{ error: auth.error },
+					{
+						"WWW-Authenticate": "Bearer",
+					},
+				);
+			}
+			const rate = accessControl.consumeRequest(auth.clientId);
+			if (!rate.ok) {
+				return send(
+					res,
+					rate.status,
+					{ error: rate.error },
+					rate.retryAfterSeconds !== undefined
+						? { "Retry-After": String(rate.retryAfterSeconds) }
+						: {},
+				);
+			}
+			const clientId = auth.clientId;
+
 			if (req.method === "POST" && url.pathname === "/jobs") {
+				if (accessControl.isKillSwitchActive()) {
+					return send(res, 503, { error: "kill switch active" });
+				}
 				const body = await readJson(req);
 				const repoUrl = body.repoUrl;
 				if (typeof repoUrl !== "string" || repoUrl.length === 0) {
@@ -50,17 +108,45 @@ export function createApp(deps: AppDependencies): Server {
 					});
 				}
 				try {
-					return send(res, 202, engine.startJob(repoUrl));
+					parseGitHubRepoUrl(repoUrl);
 				} catch (error) {
 					return send(res, 400, { error: message(error) });
 				}
+				const reservation = accessControl.beginJob(clientId);
+				if (!reservation.ok) {
+					return send(
+						res,
+						reservation.status,
+						{ error: reservation.error },
+						reservation.retryAfterSeconds !== undefined
+							? { "Retry-After": String(reservation.retryAfterSeconds) }
+							: {},
+					);
+				}
+				try {
+					const job = engine.startJob(repoUrl);
+					reservation.commit(job.id);
+					return send(res, 202, job);
+				} catch (error) {
+					reservation.rollback();
+					return send(res, 400, { error: message(error) });
+				}
 			}
+
+			const ownedJob = (id: string): Job => {
+				const job = engine.getJob(id);
+				if (!accessControl.ownsJob(clientId, id)) {
+					throw new JobNotFoundError(id);
+				}
+				return job;
+			};
+
 			if (
 				req.method === "GET" &&
 				segments.length === 2 &&
 				segments[0] === "jobs"
 			) {
-				return send(res, 200, engine.getJob(segments[1] ?? ""));
+				return send(res, 200, ownedJob(segments[1] ?? ""));
 			}
 			if (
 				req.method === "GET" &&
@@ -69,7 +155,7 @@ export function createApp(deps: AppDependencies): Server {
 				segments[2] === "events"
 			) {
 				const id = segments[1] ?? "";
-				engine.getJob(id);
+				ownedJob(id);
 				streamJobEvents(engine, id, res);
 				return;
 			}
@@ -79,7 +165,7 @@ export function createApp(deps: AppDependencies): Server {
 				segments[0] === "jobs" &&
 				segments[2] === "result"
 			) {
-				const job = engine.getJob(segments[1] ?? "");
+				const job = ownedJob(segments[1] ?? "");
 				if (job.lifecycle !== "DONE" || !job.report) {
 					return send(res, 404, { error: "result not ready" });
 				}
@@ -92,7 +178,7 @@ export function createApp(deps: AppDependencies): Server {
 				segments[2] === "report"
 			) {
 				const id = segments[1] ?? "";
-				const job = engine.getJob(id);
+				const job = ownedJob(id);
 				const report = engine.getReport(id);
 				if (
 					(job.lifecycle !== "DONE" && job.lifecycle !== "EXPIRED") ||
@@ -198,7 +284,12 @@ function message(error: unknown): string {
 	return redactText(text);
 }
 
-function send(res: ServerResponse, status: number, body: unknown): void {
-	res.writeHead(status, { "content-type": "application/json" });
+function send(
+	res: ServerResponse,
+	status: number,
+	body: unknown,
+	headers: Record<string, string> = {},
+): void {
+	res.writeHead(status, { "content-type": "application/json", ...headers });
 	res.end(JSON.stringify(redactValue(body)));
 }

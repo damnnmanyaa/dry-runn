@@ -99,6 +99,7 @@ export interface ServiceStatus {
 export interface AnalysisEngine {
 	startJob(repoUrl: string): Job;
 	getJob(id: JobId): Job;
+	listJobs(): Job[];
 	getReport(id: JobId): RepositoryReportV1 | null;
 	getStatus(): Promise<ServiceStatus>;
 }
@@ -113,6 +114,9 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 		},
 		getJob(id: JobId): Job {
 			return deps.store.get(id);
+		},
+		listJobs(): Job[] {
+			return deps.store.list();
 		},
 		getReport(id: JobId): RepositoryReportV1 | null {
 			const job = deps.store.get(id);

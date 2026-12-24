@@ -28,6 +28,20 @@
         </dl>
       </section>
 
+      <section id="api-access" aria-labelledby="api-access-title">
+        <h2 id="api-access-title">API access</h2>
+        <p class="hint">Job actions require an API key issued by the Dry-runn operator. The key is kept only in this browser tab's session storage and sent as a Bearer token.</p>
+        <form id="api-key-form" autocomplete="off">
+          <label for="api-key">API key</label>
+          <div class="row">
+            <input id="api-key" name="apiKey" type="password" autocomplete="off" placeholder="Paste API key" aria-describedby="api-key-status" />
+            <button type="submit">Save key</button>
+            <button type="button" id="forget-api-key" class="secondary">Forget key</button>
+          </div>
+          <p id="api-key-status" class="hint" role="status">No API key set — job actions are disabled until a key is saved.</p>
+        </form>
+      </section>
+
       <div id="sr-status" class="sr-only" role="status" aria-atomic="true"></div>
 
       <form id="repo-form" autocomplete="off">

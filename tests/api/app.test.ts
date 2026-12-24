@@ -16,6 +16,12 @@ import {
 	validateReport,
 } from "../../src/report/schema.js";
 import { STATIC_SERVE_COMMAND } from "../../src/sandbox/static-server.js";
+import {
+	AccessControl,
+	type AccessPolicy,
+	DEFAULT_ACCESS_POLICY,
+} from "../../src/security/access-control.js";
+import { authConfigFromEnv, parseAdminToken } from "../../src/security/auth.js";
 import { FakeLlmClient, groundedResponse } from "../helpers/fake-llm.js";
 import {
 	type FakeRepoOptions,
@@ -23,11 +29,28 @@ import {
 } from "../helpers/fake-provider.js";
 
 const servers: ReturnType<typeof createApp>[] = [];
+const TEST_API_KEY = "test-api-key";
+const TEST_ADMIN_TOKEN = "test-admin-token";
+const TEST_ACCESS_POLICY: AccessPolicy = {
+	...DEFAULT_ACCESS_POLICY,
+	requestsPerWindow: 100_000,
+	jobsPerWindow: 100_000,
+	concurrentJobsPerClient: 100,
+	globalConcurrentJobs: 100,
+};
+
+interface TestAccessOptions {
+	apiKeys?: Record<string, string>;
+	adminToken?: string | null;
+	policy?: AccessPolicy;
+	clock?: () => number;
+}
 
 async function startTestApp(
 	options: FakeRepoOptions = {},
 	preview = {},
 	llm: LlmClient | null = null,
+	access: TestAccessOptions = {},
 ) {
 	const provider = new FakeSandboxProvider(options);
 	const engine = createAnalysisEngine({
@@ -36,19 +59,41 @@ async function startTestApp(
 		preview: { probe: async () => false, readyTimeoutMs: 20, ...preview },
 		llm,
 	});
-	const server = createApp({ engine });
+	const apiKeys = access.apiKeys ?? { test: TEST_API_KEY };
+	const adminRaw =
+		access.adminToken === undefined
+			? TEST_ADMIN_TOKEN
+			: (access.adminToken ?? undefined);
+	const accessControl = new AccessControl({
+		auth: authConfigFromEnv({ DRY_RUNN_API_KEYS: JSON.stringify(apiKeys) }),
+		adminTokenHash: parseAdminToken(adminRaw),
+		policy: access.policy ?? TEST_ACCESS_POLICY,
+		clock: access.clock,
+		getJobs: () => engine.listJobs(),
+	});
+	const server = createApp({ engine, accessControl });
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	servers.push(server);
 	const { port } = server.address() as AddressInfo;
-	return { base: `http://127.0.0.1:${port}`, provider };
+	return {
+		base: `http://127.0.0.1:${port}`,
+		provider,
+		accessControl,
+	};
+}
+
+function authedFetch(url: string, init: RequestInit = {}) {
+	const headers = new Headers(init.headers);
+	headers.set("authorization", `Bearer ${TEST_API_KEY}`);
+	return fetch(url, { ...init, headers });
 }
 
 async function submit(
 	base: string,
 	repoUrl = "https://github.com/owner/repo",
 ): Promise<Job> {
-	const res = await fetch(`${base}/jobs`, {
+	const res = await authedFetch(`${base}/jobs`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ repoUrl }),
@@ -59,7 +104,7 @@ async function submit(
 
 async function waitForDone(base: string, id: string): Promise<Job> {
 	for (let i = 0; i < 200; i += 1) {
-		const job = (await (await fetch(`${base}/jobs/${id}`)).json()) as Job;
+		const job = (await (await authedFetch(`${base}/jobs/${id}`)).json()) as Job;
 		if (job.lifecycle === "DONE") return job;
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
@@ -67,7 +112,7 @@ async function waitForDone(base: string, id: string): Promise<Job> {
 }
 
 async function result(base: string, id: string): Promise<JobReport> {
-	const res = await fetch(`${base}/jobs/${id}/result`);
+	const res = await authedFetch(`${base}/jobs/${id}/result`);
 	expect(res.status).toBe(200);
 	return (await res.json()) as JobReport;
 }
@@ -160,7 +205,7 @@ describe("API", () => {
 			{ repoUrl: "https://example.com/o/r" },
 			{ repoUrl: "https://github.com/o/r;rm -rf /" },
 		]) {
-			const res = await fetch(`${base}/jobs`, {
+			const res = await authedFetch(`${base}/jobs`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(body),
@@ -429,7 +474,7 @@ describe("API", () => {
 		expect(provider.liveCount()).toBe(1);
 		await new Promise((resolve) => setTimeout(resolve, 400));
 		const job = (await (
-			await fetch(`${base}/jobs/${started.id}`)
+			await authedFetch(`${base}/jobs/${started.id}`)
 		).json()) as Job;
 		expect(job.lifecycle).toBe("EXPIRED");
 		expect(job.report?.preview).toBeNull();
@@ -451,7 +496,9 @@ describe("API", () => {
 		).toBe(true);
 		expect(provider.liveCount()).toBe(0);
 
-		const reportResponse = await fetch(`${base}/jobs/${started.id}/report`);
+		const reportResponse = await authedFetch(
+			`${base}/jobs/${started.id}/report`,
+		);
 		expect(reportResponse.status).toBe(200);
 		const report = (await reportResponse.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -469,7 +516,9 @@ describe("API", () => {
 		expect(report.issues.map((issue) => [issue.code, issue.confirmed])).toEqual(
 			[["preview_expired", true]],
 		);
-		const legacyResponse = await fetch(`${base}/jobs/${started.id}/result`);
+		const legacyResponse = await authedFetch(
+			`${base}/jobs/${started.id}/result`,
+		);
 		expect(legacyResponse.status).toBe(404);
 	});
 
@@ -1364,7 +1413,7 @@ describe("API", () => {
 		const started = await submit(base);
 		await waitForDone(base, started.id);
 
-		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -1449,7 +1498,7 @@ describe("API", () => {
 		expect("logs" in report).toBe(false);
 
 		const legacy = (await (
-			await fetch(`${base}/jobs/${started.id}/result`)
+			await authedFetch(`${base}/jobs/${started.id}/result`)
 		).json()) as { schemaVersion?: string; repository: { commitSha: string } };
 		expect(legacy.schemaVersion).toBeUndefined();
 		expect(legacy.repository.commitSha).toBe("abc1234def");
@@ -1458,15 +1507,17 @@ describe("API", () => {
 	it("returns 404 for /report before DONE and for an unknown job", async () => {
 		const { base } = await startTestApp({ ...npmRepo, createDelayMs: 100 });
 		const started = await submit(base);
-		const early = await fetch(`${base}/jobs/${started.id}/report`);
+		const early = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(early.status).toBe(404);
 		expect(((await early.json()) as { error?: string }).error).toBe(
 			"report not ready",
 		);
 		await waitForDone(base, started.id);
-		expect((await fetch(`${base}/jobs/${started.id}/report`)).status).toBe(200);
+		expect(
+			(await authedFetch(`${base}/jobs/${started.id}/report`)).status,
+		).toBe(200);
 
-		const missing = await fetch(`${base}/jobs/missing/report`);
+		const missing = await authedFetch(`${base}/jobs/missing/report`);
 		expect(missing.status).toBe(404);
 		expect(((await missing.json()) as { error?: string }).error).toBe(
 			"job not found",
@@ -1481,7 +1532,7 @@ describe("API", () => {
 		});
 		const started = await submit(base);
 		await waitForDone(base, started.id);
-		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -1545,7 +1596,7 @@ describe("API", () => {
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
 		expect(done.outcome).toBe("SUCCESS");
-		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -1624,7 +1675,7 @@ describe("API", () => {
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
 		expect(done.outcome).toBe("FAILED");
-		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -1691,7 +1742,7 @@ describe("API", () => {
 		const started = await submit(base);
 		const done = await waitForDone(base, started.id);
 		expect(done.outcome).toBe("FAILED");
-		const response = await fetch(`${base}/jobs/${started.id}/report`);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
 		expect(response.status).toBe(200);
 		const report = (await response.json()) as RepositoryReportV1;
 		expect(validateReport(report)).toEqual([]);
@@ -1749,7 +1800,7 @@ describe("API", () => {
 	it("streams status and log events and ends at a terminal state", async () => {
 		const { base } = await startTestApp(npmRepo);
 		const started = await submit(base);
-		const res = await fetch(`${base}/jobs/${started.id}/events`);
+		const res = await authedFetch(`${base}/jobs/${started.id}/events`);
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toContain("text/event-stream");
 		const text = await res.text();
@@ -1775,7 +1826,7 @@ describe("API", () => {
 
 	it("returns 404 for events of an unknown job", async () => {
 		const { base } = await startTestApp();
-		const res = await fetch(`${base}/jobs/missing/events`);
+		const res = await authedFetch(`${base}/jobs/missing/events`);
 		expect(res.status).toBe(404);
 		expect(await res.json()).toEqual({ error: "job not found" });
 	});
@@ -1800,7 +1851,7 @@ describe("API", () => {
 
 	it("returns 404 for an unknown job", async () => {
 		const { base } = await startTestApp();
-		expect((await fetch(`${base}/jobs/missing`)).status).toBe(404);
+		expect((await authedFetch(`${base}/jobs/missing`)).status).toBe(404);
 	});
 
 	it("keeps the health endpoint", async () => {
@@ -1816,7 +1867,7 @@ describe("F6.3 AI explanations", () => {
 		base: string,
 		id: string,
 	): Promise<RepositoryReportV1> {
-		const res = await fetch(`${base}/jobs/${id}/report`);
+		const res = await authedFetch(`${base}/jobs/${id}/report`);
 		expect(res.status).toBe(200);
 		return (await res.json()) as RepositoryReportV1;
 	}
@@ -1945,7 +1996,7 @@ describe("F6.5 developer notes", () => {
 		base: string,
 		id: string,
 	): Promise<RepositoryReportV1> {
-		const res = await fetch(`${base}/jobs/${id}/report`);
+		const res = await authedFetch(`${base}/jobs/${id}/report`);
 		expect(res.status).toBe(200);
 		return (await res.json()) as RepositoryReportV1;
 	}
@@ -2089,10 +2140,10 @@ describe("F7.7 secret redaction", () => {
 		const job = await submit(base, "https://github.com/owner/seeded-repo");
 		await waitForDone(base, job.id);
 
-		const jobResponse = await fetch(`${base}/jobs/${job.id}`);
-		const legacyResponse = await fetch(`${base}/jobs/${job.id}/result`);
-		const reportResponse = await fetch(`${base}/jobs/${job.id}/report`);
-		const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
+		const jobResponse = await authedFetch(`${base}/jobs/${job.id}`);
+		const legacyResponse = await authedFetch(`${base}/jobs/${job.id}/result`);
+		const reportResponse = await authedFetch(`${base}/jobs/${job.id}/report`);
+		const eventsResponse = await authedFetch(`${base}/jobs/${job.id}/events`);
 		expect(jobResponse.status).toBe(200);
 		expect(legacyResponse.status).toBe(200);
 		expect(reportResponse.status).toBe(200);
@@ -2129,7 +2180,7 @@ describe("F7.7 secret redaction", () => {
 
 	it("rejects credential-bearing repo URLs without echoing the credentials", async () => {
 		const { base } = await startTestApp(npmRepo);
-		const response = await fetch(`${base}/jobs`, {
+		const response = await authedFetch(`${base}/jobs`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -2144,7 +2195,7 @@ describe("F7.7 secret redaction", () => {
 
 	it("redacts secrets in malformed-request error responses", async () => {
 		const { base } = await startTestApp(npmRepo);
-		const response = await fetch(`${base}/jobs`, {
+		const response = await authedFetch(`${base}/jobs`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: '{"repoUrl":"password=api-error-secret"',
@@ -2152,5 +2203,290 @@ describe("F7.7 secret redaction", () => {
 		expect(response.status).toBe(500);
 		const text = await response.text();
 		expect(text).not.toContain("api-error-secret");
+	});
+});
+
+describe("F7.6 authentication, quotas, rate limiting and kill switch", () => {
+	const ALICE = "alice-api-key-123";
+	const BOB = "bob-api-key-456";
+	const ADMIN = "operator-admin-token";
+	const keys = { alice: ALICE, bob: BOB };
+
+	function keyFetch(
+		base: string,
+		path: string,
+		key?: string,
+		init: RequestInit = {},
+	) {
+		const headers = new Headers(init.headers);
+		if (key) headers.set("authorization", `Bearer ${key}`);
+		return fetch(`${base}${path}`, { ...init, headers });
+	}
+
+	async function startAndWait(base: string, key: string, repoUrl?: string) {
+		const res = await keyFetch(base, "/jobs", key, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				repoUrl: repoUrl ?? "https://github.com/owner/repo",
+			}),
+		});
+		expect(res.status).toBe(202);
+		const job = (await res.json()) as Job;
+		for (let i = 0; i < 300; i += 1) {
+			const current = (await (
+				await keyFetch(base, `/jobs/${job.id}`, key)
+			).json()) as Job;
+			if (current.lifecycle === "DONE") return current;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		throw new Error("job did not finish");
+	}
+
+	it("keeps health/status/static public and rejects missing or invalid keys on /jobs routes", async () => {
+		const { base } = await startTestApp(npmRepo, {}, null, {
+			apiKeys: keys,
+		});
+		expect((await fetch(`${base}/health`)).status).toBe(200);
+		expect((await fetch(`${base}/status`)).status).toBe(200);
+		expect((await fetch(`${base}/`)).status).toBe(200);
+
+		for (const [path, init] of [
+			["/jobs", { method: "POST", body: "{}" }],
+			["/jobs/missing", undefined],
+			["/jobs/missing/report", undefined],
+			["/jobs/missing/result", undefined],
+			["/jobs/missing/events", undefined],
+		] as const) {
+			const missing = await fetch(`${base}${path}`, init);
+			expect(missing.status, path).toBe(401);
+			expect(missing.headers.get("www-authenticate")).toBe("Bearer");
+			const invalid = await keyFetch(base, path, "wrong-key", init);
+			expect(invalid.status, path).toBe(401);
+			expect(await invalid.text()).not.toContain("wrong-key");
+		}
+		const notFound = await keyFetch(base, "/jobs/missing", ALICE);
+		expect(notFound.status).toBe(404);
+		expect(await notFound.json()).toEqual({ error: "job not found" });
+	});
+
+	it("authenticates valid keys and restricts job reads to the owning client", async () => {
+		const { base } = await startTestApp(npmRepo, {}, null, {
+			apiKeys: keys,
+		});
+		const started = await keyFetch(base, "/jobs", ALICE, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
+		});
+		expect(started.status).toBe(202);
+		const job = (await started.json()) as Job;
+		for (let i = 0; i < 300; i += 1) {
+			const current = (await (
+				await keyFetch(base, `/jobs/${job.id}`, ALICE)
+			).json()) as Job;
+			if (current.lifecycle === "DONE") break;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		for (const suffix of ["", "/report", "/result", "/events"]) {
+			expect(
+				(await keyFetch(base, `/jobs/${job.id}${suffix}`, ALICE)).status,
+				suffix,
+			).toBe(200);
+			expect(
+				(await keyFetch(base, `/jobs/${job.id}${suffix}`, BOB)).status,
+				suffix,
+			).toBe(404);
+		}
+	});
+
+	it("enforces per-key request rate limits with Retry-After and rolling reset", async () => {
+		let now = 100_000;
+		const { base } = await startTestApp(npmRepo, {}, null, {
+			apiKeys: keys,
+			clock: () => now,
+			policy: {
+				...TEST_ACCESS_POLICY,
+				requestsPerWindow: 2,
+				requestWindowMs: 60_000,
+			},
+		});
+		expect((await keyFetch(base, "/jobs/missing", ALICE)).status).toBe(404);
+		expect((await keyFetch(base, "/jobs/missing", ALICE)).status).toBe(404);
+		const limited = await keyFetch(base, "/jobs/missing", ALICE);
+		expect(limited.status).toBe(429);
+		expect(limited.headers.get("retry-after")).toBe("60");
+		expect(await limited.json()).toEqual({
+			error: "request rate limit exceeded",
+		});
+		expect((await keyFetch(base, "/jobs/missing", BOB)).status).toBe(404);
+		now += 60_000;
+		expect((await keyFetch(base, "/jobs/missing", ALICE)).status).toBe(404);
+	});
+
+	it("enforces per-key job quotas, rolls back invalid starts, and resets after the window", async () => {
+		let now = 200_000;
+		const { base } = await startTestApp(npmRepo, {}, null, {
+			apiKeys: keys,
+			clock: () => now,
+			policy: {
+				...TEST_ACCESS_POLICY,
+				jobsPerWindow: 2,
+				jobWindowMs: 3_600_000,
+			},
+		});
+		const invalid = await keyFetch(base, "/jobs", ALICE, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl: "https://gitlab.com/owner/repo" }),
+		});
+		expect(invalid.status).toBe(400);
+		await startAndWait(base, ALICE);
+		await startAndWait(base, ALICE);
+		const limited = await keyFetch(base, "/jobs", ALICE, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
+		});
+		expect(limited.status).toBe(429);
+		expect(limited.headers.get("retry-after")).toBe("3600");
+		expect(await limited.json()).toEqual({ error: "job quota exceeded" });
+		await startAndWait(base, BOB);
+		now += 3_600_000;
+		await startAndWait(base, ALICE);
+	});
+
+	it("enforces per-key and global concurrent job caps", async () => {
+		const slowRepo = { ...npmRepo, createDelayMs: 250 };
+		const { base } = await startTestApp(slowRepo, {}, null, {
+			apiKeys: keys,
+			policy: {
+				...TEST_ACCESS_POLICY,
+				concurrentJobsPerClient: 1,
+				globalConcurrentJobs: 2,
+			},
+		});
+		const submitRaw = (key: string) =>
+			keyFetch(base, "/jobs", key, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
+			});
+		const waitJob = async (key: string, id: string) => {
+			for (let i = 0; i < 300; i += 1) {
+				const current = (await (
+					await keyFetch(base, `/jobs/${id}`, key)
+				).json()) as Job;
+				if (current.lifecycle === "DONE") return;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			throw new Error("job did not finish");
+		};
+		const aliceJob = await submitRaw(ALICE);
+		expect(aliceJob.status).toBe(202);
+		const aliceBody = (await aliceJob.json()) as Job;
+		const aliceSecond = await submitRaw(ALICE);
+		expect(aliceSecond.status).toBe(429);
+		expect(aliceSecond.headers.get("retry-after")).toBe("1");
+		expect(await aliceSecond.json()).toEqual({
+			error: "concurrent job limit reached",
+		});
+		const bobJob = await submitRaw(BOB);
+		expect(bobJob.status).toBe(202);
+		const bobBody = (await bobJob.json()) as Job;
+		const bobSecond = await submitRaw(BOB);
+		expect(bobSecond.status).toBe(503);
+		expect(await bobSecond.json()).toEqual({
+			error: "global concurrent job limit reached",
+		});
+		await waitJob(ALICE, aliceBody.id);
+		await waitJob(BOB, bobBody.id);
+		await startAndWait(base, ALICE);
+	});
+
+	it("allows the admin kill switch to block new jobs while existing jobs drain and status reads continue", async () => {
+		const slowRepo = { ...npmRepo, createDelayMs: 150 };
+		const { base, provider } = await startTestApp(slowRepo, {}, null, {
+			apiKeys: keys,
+			adminToken: ADMIN,
+		});
+		const unauthorized = await fetch(`${base}/admin/kill-switch`);
+		expect(unauthorized.status).toBe(401);
+		expect((await keyFetch(base, "/admin/kill-switch", ALICE)).status).toBe(
+			401,
+		);
+		const initial = await keyFetch(base, "/admin/kill-switch", ADMIN);
+		expect(initial.status).toBe(200);
+		expect(await initial.json()).toEqual({ active: false });
+
+		const started = await keyFetch(base, "/jobs", ALICE, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
+		});
+		expect(started.status).toBe(202);
+		const job = (await started.json()) as Job;
+
+		const activate = await keyFetch(base, "/admin/kill-switch", ADMIN, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ active: true }),
+		});
+		expect(activate.status).toBe(200);
+		expect(await activate.json()).toEqual({ active: true });
+
+		const blocked = await keyFetch(base, "/jobs", ALICE, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl: "https://github.com/owner/repo" }),
+		});
+		expect(blocked.status).toBe(503);
+		expect(blocked.headers.get("retry-after")).toBeNull();
+		expect(await blocked.json()).toEqual({ error: "kill switch active" });
+
+		for (let i = 0; i < 300; i += 1) {
+			const current = (await (
+				await keyFetch(base, `/jobs/${job.id}`, ALICE)
+			).json()) as Job;
+			if (current.lifecycle === "DONE") break;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		expect((await keyFetch(base, `/jobs/${job.id}/report`, ALICE)).status).toBe(
+			200,
+		);
+		expect(provider.liveCount()).toBe(0);
+		const deactivate = await keyFetch(base, "/admin/kill-switch", ADMIN, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ active: false }),
+		});
+		expect(await deactivate.json()).toEqual({ active: false });
+		await startAndWait(base, ALICE);
+
+		const invalidBody = await keyFetch(base, "/admin/kill-switch", ADMIN, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ active: "yes" }),
+		});
+		expect(invalidBody.status).toBe(400);
+	});
+
+	it("locks the kill-switch endpoint when no admin token is configured", async () => {
+		const { base } = await startTestApp(npmRepo, {}, null, {
+			apiKeys: keys,
+			adminToken: null,
+		});
+		expect((await keyFetch(base, "/admin/kill-switch", ADMIN)).status).toBe(
+			401,
+		);
+		expect(
+			(
+				await keyFetch(base, "/admin/kill-switch", ADMIN, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ active: true }),
+				})
+			).status,
+		).toBe(401);
 	});
 });

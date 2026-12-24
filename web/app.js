@@ -4,7 +4,12 @@ const formError = document.querySelector("#form-error");
 const executionSection = document.querySelector("#execution");
 const resultSection = document.querySelector("#report");
 const previewSection = document.querySelector("#preview");
+const authForm = document.querySelector("#api-key-form");
+const authInput = document.querySelector("#api-key");
+const authStatus = document.querySelector("#api-key-status");
+const forgetAuthButton = document.querySelector("#forget-api-key");
 
+const API_KEY_STORAGE = "dry-runn-api-key";
 const POLL_INTERVAL_MS = 500;
 const STATUS_REFRESH_MS = 15_000;
 
@@ -54,6 +59,67 @@ function setStatusIcon(id, state, label) {
 	element.textContent = label;
 }
 
+let apiKey = readStoredApiKey();
+
+function readStoredApiKey() {
+	try {
+		return sessionStorage.getItem(API_KEY_STORAGE) ?? "";
+	} catch {
+		return "";
+	}
+}
+
+function updateAuthStatus(message) {
+	if (!authStatus || !authInput) return;
+	authStatus.textContent =
+		message ??
+		(apiKey
+			? "API key saved for this tab."
+			: "No API key set — job actions are disabled until a key is saved.");
+	authInput.placeholder = apiKey
+		? "Key is set — paste a new key to replace"
+		: "Paste API key";
+}
+
+function storeApiKey(value) {
+	apiKey = value;
+	try {
+		if (value) sessionStorage.setItem(API_KEY_STORAGE, value);
+		else sessionStorage.removeItem(API_KEY_STORAGE);
+	} catch {
+		// In-memory key still works when storage is blocked.
+	}
+	updateAuthStatus();
+}
+
+function authHeaders(extra = {}) {
+	return apiKey
+		? { ...extra, authorization: `Bearer ${apiKey}` }
+		: { ...extra };
+}
+
+updateAuthStatus();
+authForm?.addEventListener("submit", (event) => {
+	event.preventDefault();
+	const value = authInput.value.trim();
+	if (!value) {
+		updateAuthStatus("Enter an API key first.");
+		authInput.focus();
+		return;
+	}
+	storeApiKey(value);
+	authInput.value = "";
+	updateAuthStatus("API key saved for this tab.");
+	if (!formError.hidden) clearFormError();
+});
+forgetAuthButton?.addEventListener("click", () => {
+	storeApiKey("");
+	updateAuthStatus(
+		"API key forgotten. Job actions are disabled until a key is saved.",
+	);
+	authInput.focus();
+});
+
 const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
 let submitting = false;
 
@@ -70,6 +136,11 @@ form.addEventListener("submit", async (event) => {
 	if (problem) {
 		showFormError(problem);
 		input.focus();
+		return;
+	}
+	if (!apiKey) {
+		showFormError("Enter an API key in API access before starting a job.");
+		authInput.focus();
 		return;
 	}
 
@@ -159,7 +230,7 @@ async function startJob(repoUrl) {
 	try {
 		res = await fetch("/jobs", {
 			method: "POST",
-			headers: { "content-type": "application/json" },
+			headers: authHeaders({ "content-type": "application/json" }),
 			body: JSON.stringify({ repoUrl }),
 		});
 	} catch {
@@ -172,6 +243,11 @@ async function startJob(repoUrl) {
 		body = {};
 	}
 	if (!res.ok) {
+		if (res.status === 401) {
+			throw new Error(
+				"The API key is missing or invalid. Save a valid key in API access.",
+			);
+		}
 		throw new Error(
 			typeof body.error === "string"
 				? body.error
@@ -192,31 +268,102 @@ function isTerminal(lifecycle) {
 }
 
 function watchJob(id) {
+	const controller = new AbortController();
+	let lastJob = null;
 	return new Promise((resolve, reject) => {
-		if (typeof EventSource === "undefined") {
-			fallbackPoll(id).then(resolve, reject);
-			return;
-		}
 		let settled = false;
-		const source = new EventSource(`/jobs/${encodeURIComponent(id)}/events`);
-		source.addEventListener("status", (event) => {
-			const job = JSON.parse(event.data);
-			setStatus(job);
-			if (isTerminal(job.lifecycle)) {
-				settled = true;
-				source.close();
-				resolve(job);
-			}
-		});
-		source.addEventListener("log", (event) => {
-			const entry = JSON.parse(event.data);
-			appendLiveLog(entry.line);
-		});
-		source.onerror = () => {
+		const fallback = () => {
 			if (settled) return;
-			source.close();
-			fallbackPoll(id).then(resolve, reject);
+			fallbackPoll(id).then(
+				(job) => {
+					if (settled) return;
+					settled = true;
+					resolve(job);
+				},
+				(error) => {
+					if (settled) return;
+					settled = true;
+					reject(error);
+				},
+			);
 		};
+		const handleFrame = (frame) => {
+			let eventName = "";
+			const dataLines = [];
+			for (const line of frame.split("\n")) {
+				if (line.startsWith("event:")) {
+					eventName = line.slice("event:".length).trim();
+				} else if (line.startsWith("data:")) {
+					dataLines.push(line.slice("data:".length).trimStart());
+				}
+			}
+			if (dataLines.length === 0) return;
+			let data;
+			try {
+				data = JSON.parse(dataLines.join("\n"));
+			} catch {
+				return;
+			}
+			if (eventName === "status") {
+				lastJob = data;
+				setStatus(data);
+				if (isTerminal(data.lifecycle)) {
+					settled = true;
+					controller.abort();
+					resolve(data);
+				}
+			} else if (eventName === "log" && data.line !== undefined) {
+				appendLiveLog(data.line);
+			}
+		};
+		fetch(`/jobs/${encodeURIComponent(id)}/events`, {
+			headers: authHeaders(),
+			signal: controller.signal,
+		})
+			.then(async (res) => {
+				if (settled) return;
+				if (res.status === 401) {
+					settled = true;
+					reject(
+						new Error(
+							"The API key is missing or invalid. Save a valid key in API access.",
+						),
+					);
+					return;
+				}
+				if (!res.ok || !res.body) {
+					fallback();
+					return;
+				}
+				const reader = res.body.getReader();
+				const decoder = new TextDecoder();
+				let buffer = "";
+				while (!settled) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true });
+					let boundary = buffer.indexOf("\n\n");
+					while (boundary >= 0 && !settled) {
+						const frame = buffer.slice(0, boundary);
+						buffer = buffer.slice(boundary + 2);
+						handleFrame(frame);
+						boundary = buffer.indexOf("\n\n");
+					}
+				}
+				if (!settled) {
+					if (lastJob && isTerminal(lastJob.lifecycle)) {
+						settled = true;
+						resolve(lastJob);
+					} else {
+						fallback();
+					}
+				}
+			})
+			.catch((error) => {
+				if (settled) return;
+				if (error?.name === "AbortError") return;
+				fallback();
+			});
 	});
 }
 
@@ -224,7 +371,9 @@ async function fallbackPoll(id) {
 	for (;;) {
 		let res;
 		try {
-			res = await fetch(`/jobs/${encodeURIComponent(id)}`);
+			res = await fetch(`/jobs/${encodeURIComponent(id)}`, {
+				headers: authHeaders(),
+			});
 		} catch {
 			throw new Error("Lost connection to the server while waiting.");
 		}
@@ -233,6 +382,11 @@ async function fallbackPoll(id) {
 			job = await res.json();
 		} catch {
 			throw new Error("The server returned an unexpected response.");
+		}
+		if (res.status === 401) {
+			throw new Error(
+				"The API key is missing or invalid. Save a valid key in API access.",
+			);
 		}
 		if (!res.ok)
 			throw new Error(job.error ?? `The server returned ${res.status}.`);
@@ -243,13 +397,17 @@ async function fallbackPoll(id) {
 }
 
 async function fetchReport(id) {
-	const res = await fetch(`/jobs/${encodeURIComponent(id)}/report`);
+	const res = await fetch(`/jobs/${encodeURIComponent(id)}/report`, {
+		headers: authHeaders(),
+	});
 	if (!res.ok) return null;
 	return res.json();
 }
 
 async function fetchResult(id) {
-	const res = await fetch(`/jobs/${encodeURIComponent(id)}/result`);
+	const res = await fetch(`/jobs/${encodeURIComponent(id)}/result`, {
+		headers: authHeaders(),
+	});
 	if (!res.ok) return null;
 	return res.json();
 }
