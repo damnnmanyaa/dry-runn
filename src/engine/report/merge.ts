@@ -26,6 +26,7 @@ import {
 	unavailableMeasurement,
 	verified,
 } from "../../report/schema.js";
+import { redactValue } from "../../security/redaction.js";
 import { deriveReportIssues } from "./issues.js";
 import { deriveDeveloperNotes } from "./notes.js";
 
@@ -83,7 +84,7 @@ export function mergeRepositoryReportV1(
 		...deterministicNotes,
 		...(ai?.suggestions ?? []),
 	].slice(0, REPORT_LIMITS.developerNotes);
-	return {
+	return redactValue({
 		...root,
 		completeness,
 		header,
@@ -93,7 +94,7 @@ export function mergeRepositoryReportV1(
 		issues,
 		developerNotes,
 		...(ai ? { aiExplanations: ai.explanations, aiStatus: ai.status } : {}),
-	};
+	});
 }
 
 function buildHeader(

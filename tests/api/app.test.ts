@@ -2046,3 +2046,111 @@ describe("F6.5 developer notes", () => {
 		expect(auditReportEvidence(report)).toEqual([]);
 	});
 });
+
+describe("F7.7 secret redaction", () => {
+	const seededSecrets = [
+		"env-db-pass",
+		"actual-env-secret",
+		"example-placeholder-value",
+		"example-db-password",
+		"readme-secret-value",
+		"readme-pass",
+		"setup-bearer-secret",
+		"setup-log-secret",
+		"ci-pass",
+		"runtime-bearer-secret",
+		"runtime-password-secret",
+	];
+
+	const seededRepo: FakeRepoOptions = {
+		...npmRepo,
+		files: {
+			...(npmRepo.files ?? {}),
+			".env":
+				"DATABASE_URL=postgres://admin:env-db-pass@db.internal/app\nAPI_KEY=actual-env-secret\n",
+			".env.example":
+				"API_KEY=example-placeholder-value\n# required\nDB_PASSWORD=example-db-password\n",
+			"README.md":
+				"# Demo\n\nDeploy with token=readme-secret-value and https://user:readme-pass@example.com/repo\n",
+		},
+		outputs: {
+			"npm ci":
+				"npm notice Authorization: Bearer setup-bearer-secret\nnpm notice API_KEY=setup-log-secret\nhttps://ci-user:ci-pass@registry.example.com/pkg\nnormal install line\n",
+		},
+		runtimeLogs:
+			"runtime-ready\nAuthorization: Bearer runtime-bearer-secret\nDB_PASSWORD=runtime-password-secret\n",
+	};
+
+	it("redacts seeded secrets from job payloads, SSE, legacy result and v1 report", async () => {
+		const { base } = await startTestApp(seededRepo, {
+			probe: async () => true,
+			lifetimeMs: 60_000,
+		});
+		const job = await submit(base, "https://github.com/owner/seeded-repo");
+		await waitForDone(base, job.id);
+
+		const jobResponse = await fetch(`${base}/jobs/${job.id}`);
+		const legacyResponse = await fetch(`${base}/jobs/${job.id}/result`);
+		const reportResponse = await fetch(`${base}/jobs/${job.id}/report`);
+		const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
+		expect(jobResponse.status).toBe(200);
+		expect(legacyResponse.status).toBe(200);
+		expect(reportResponse.status).toBe(200);
+		expect(eventsResponse.status).toBe(200);
+		const jobText = await jobResponse.text();
+		const legacyText = await legacyResponse.text();
+		const reportText = await reportResponse.text();
+		const eventsText = await eventsResponse.text();
+
+		for (const secret of seededSecrets) {
+			for (const [label, text] of [
+				["job", jobText],
+				["legacy", legacyText],
+				["report", reportText],
+				["events", eventsText],
+			] as const) {
+				expect(text, `${secret} in ${label}`).not.toContain(secret);
+			}
+		}
+		expect(reportText).toContain("[redacted]");
+		expect(jobText).toContain("[redacted]");
+		expect(eventsText).toContain("[redacted]");
+		expect(reportText).toContain("runtime-ready");
+		expect(reportText).toContain("normal install line");
+		expect(reportText).toContain("API_KEY");
+
+		const report = JSON.parse(reportText) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(
+			report.execution.logs.lines.some((line) => line.includes("[redacted]")),
+		).toBe(true);
+	});
+
+	it("rejects credential-bearing repo URLs without echoing the credentials", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const response = await fetch(`${base}/jobs`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				repoUrl: "https://deploy:url-pass-secret@github.com/owner/repo",
+			}),
+		});
+		expect(response.status).toBe(400);
+		const text = await response.text();
+		expect(text).not.toContain("url-pass-secret");
+		expect(text).toContain("credentials");
+	});
+
+	it("redacts secrets in malformed-request error responses", async () => {
+		const { base } = await startTestApp(npmRepo);
+		const response = await fetch(`${base}/jobs`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: '{"repoUrl":"password=api-error-secret"',
+		});
+		expect(response.status).toBe(500);
+		const text = await response.text();
+		expect(text).not.toContain("api-error-secret");
+	});
+});

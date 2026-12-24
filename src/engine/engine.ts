@@ -73,6 +73,9 @@ export function parseGitHubRepoUrl(repoUrl: string): {
 	if (url.protocol !== "https:" || url.hostname !== "github.com") {
 		throw new Error("repoUrl must be an https://github.com URL");
 	}
+	if (url.username || url.password) {
+		throw new Error("repoUrl must not include credentials");
+	}
 	const [owner, repo, ...rest] = url.pathname.split("/").filter(Boolean);
 	const name = repo?.replace(/\.git$/, "");
 	if (!owner || !name || rest.length > 0) {

@@ -4,9 +4,7 @@ import {
 	createEmptyReport,
 	type EnvironmentSection,
 	type Evidence,
-	type EvidenceKind,
 	evidence,
-	inferred,
 	type ProjectOverview,
 	REPORT_LIMITS,
 	type Reported,
@@ -19,6 +17,7 @@ import {
 	validateReport,
 } from "../../report/schema.js";
 import type { SandboxHandle, SandboxProvider } from "../../sandbox/provider.js";
+import { redactValue } from "../../security/redaction.js";
 import {
 	type ArchitectureAnalysis,
 	type ArchitectureArea,
@@ -138,7 +137,7 @@ export async function buildDeterministicReport(
 			`deterministic report failed validation: ${problems.join("; ")}`,
 		);
 	}
-	return { report, stats: collected.stats };
+	return { report: redactValue(report), stats: collected.stats };
 }
 
 function buildOverview(

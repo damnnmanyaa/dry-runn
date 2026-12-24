@@ -1,5 +1,6 @@
 import type { Job } from "../jobs/types.js";
 import type { RepositoryReportV1 } from "../report/schema.js";
+import { redactText, redactValue } from "../security/redaction.js";
 
 export interface JobApiClientOptions {
 	baseUrl?: string;
@@ -66,8 +67,8 @@ export class JobApiClient {
 				typeof payload.error === "string"
 					? payload.error
 					: `API request failed (${response.status})`;
-			throw new JobApiError(message, response.status);
+			throw new JobApiError(redactText(message), response.status);
 		}
-		return payload as T;
+		return redactValue(payload as T);
 	}
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RepositoryReportV1 } from "../report/schema.js";
+import { redactText, redactValue } from "../security/redaction.js";
 import type { AiJobResult, Job, JobId } from "./types.js";
 
 export const MAX_LOG_LINES = 200;
@@ -29,7 +30,7 @@ export class InMemoryJobStore {
 		const now = new Date().toISOString();
 		const job: Job = {
 			id: randomUUID(),
-			repoUrl: input.repoUrl,
+			repoUrl: redactText(input.repoUrl),
 			lifecycle: "QUEUED",
 			outcome: null,
 			createdAt: now,
@@ -50,13 +51,16 @@ export class InMemoryJobStore {
 	update(id: JobId, changes: JobUpdate): Job {
 		const job = this.jobs.get(id);
 		if (!job) throw new JobNotFoundError(id);
-		Object.assign(job, changes, { updatedAt: new Date().toISOString() });
+		const safeChanges: JobUpdate = changes.report
+			? { ...changes, report: redactValue(changes.report) }
+			: changes;
+		Object.assign(job, safeChanges, { updatedAt: new Date().toISOString() });
 		return structuredClone(job);
 	}
 
 	setReportV1(id: JobId, report: RepositoryReportV1): void {
 		this.get(id);
-		this.reportsV1.set(id, structuredClone(report));
+		this.reportsV1.set(id, redactValue(structuredClone(report)));
 	}
 
 	getReportV1(id: JobId): RepositoryReportV1 | null {
@@ -67,7 +71,7 @@ export class InMemoryJobStore {
 
 	setAiResult(id: JobId, result: AiJobResult): void {
 		this.get(id);
-		this.aiResults.set(id, structuredClone(result));
+		this.aiResults.set(id, redactValue(structuredClone(result)));
 	}
 
 	getAiResult(id: JobId): AiJobResult | null {
@@ -81,10 +85,11 @@ export class InMemoryJobStore {
 		if (!job) throw new JobNotFoundError(id);
 		if (!job.report)
 			throw new Error(`job ${id} has no report to append logs to`);
+		const safe = redactText(line);
 		const bounded =
-			line.length > MAX_LOG_LINE_LENGTH
-				? `${line.slice(0, MAX_LOG_LINE_LENGTH)}…`
-				: line;
+			safe.length > MAX_LOG_LINE_LENGTH
+				? `${safe.slice(0, MAX_LOG_LINE_LENGTH)}…`
+				: safe;
 		job.report.logs.push(bounded);
 		if (job.report.logs.length > MAX_LOG_LINES) {
 			job.report.logs.splice(0, job.report.logs.length - MAX_LOG_LINES);

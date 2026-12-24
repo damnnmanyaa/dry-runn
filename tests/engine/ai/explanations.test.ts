@@ -431,3 +431,34 @@ describe("AI explanations", () => {
 		expect(overCitedResult.status.note).toContain("more than 10");
 	});
 });
+
+describe("F7.7 shared redaction in AI explanations", () => {
+	it("redacts report fields, prompts and model output using shared rules", async () => {
+		const report = successReport();
+		report.overview.purpose = verified("Deploy with token=prompt-secret", [
+			evidence("documentation", "README.md", "API_KEY=evidence-secret"),
+		]);
+		report.execution.logs = {
+			lines: ["Authorization: Bearer log-secret"],
+			truncated: false,
+			omittedLineCount: 0,
+		};
+		const llm = new FakeLlmClient((request) => {
+			expect(request.user).not.toContain("prompt-secret");
+			expect(request.user).not.toContain("evidence-secret");
+			expect(request.user).not.toContain("log-secret");
+			expect(request.user).toContain("[redacted]");
+			const candidates = payloadOf(request).evidenceCandidates;
+			return rawResponse("Do not use password=model-secret-value here.", [
+				candidates[0] as Evidence,
+			]);
+		});
+		const result = await generateAiExplanations({ report, llm });
+		expect(result.status.status).toBe("verified");
+		expect(result.explanations.length).toBeGreaterThan(0);
+		const output = JSON.stringify(result.explanations);
+		expect(output).not.toContain("model-secret-value");
+		expect(output).not.toContain("prompt-secret");
+		expect(output).toContain("[redacted]");
+	});
+});
