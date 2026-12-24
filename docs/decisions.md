@@ -247,18 +247,23 @@ Put the provider behind an internal client with a fake for tests. Default to an 
 
 ## D18. Separate job lifecycle from job outcome; define retention
 
-**Status:** Proposed
+**Status:** Accepted
 
-**Decision:** Track lifecycle and outcome as separate fields. Lifecycle values: `QUEUED`, `CLONING`, `DETECTING`, `INSTALLING`, `BUILDING`, `RUNNING`, `DONE`, `EXPIRED`. Outcome values: `SUCCESS`, `PARTIAL`, `FAILED`, `TIMED_OUT`, `LIMIT_REACHED`. After collecting and filtering logs for a failed job, destroy its sandbox immediately. Proposed report retention is seven days, with user-requested deletion removing the report and associated cache reference promptly; successful preview compute ends after the agreed 25–30 minute window.
+**Decision:** Track lifecycle and outcome as separate fields. Lifecycle values: `QUEUED`, `CLONING`, `DETECTING`, `INSTALLING`, `BUILDING`, `RUNNING`, `DONE`, `EXPIRED`. Outcome values: `SUCCESS`, `PARTIAL`, `FAILED`, `TIMED_OUT`, `LIMIT_REACHED`. After collecting and filtering logs for a failed job, destroy its sandbox immediately. Owner decisions (2026-12-24, implemented in F7.5):
+
+- **Storage:** SQLite via Node 24's built-in `node:sqlite` behind the `JobStore` interface, default file `.dry-runn/jobs.sqlite` (override `DRY_RUNN_DB_PATH`); `DRY_RUNN_STORE=memory` retains the in-memory fallback for tests/local development. Future PostgreSQL adapter follows the same interface/schema version.
+- **Retention:** retain job, legacy report, v1 report, AI result and ownership for **3 days after completion (`DONE`)**. Preview expiry within the 25–30 minute window and later `EXPIRED`/recovery transitions do not extend the 3-day clock; automatic purge runs at startup, periodically (60 s) and during reconciliation. Preview-bearing DONE jobs are purged only after they become `EXPIRED`.
+- **Deletion:** owner-only `DELETE /jobs/:id` for finished jobs — `204` removes job, legacy/v1 reports, AI result and ownership immediately. Active jobs and DONE jobs with a live preview return `409` (no cancellation semantics; the owner waits for completion/preview expiry). There is no admin deletion endpoint.
+- **Restart state:** persist jobs/reports/AI results, client ownership label and kill-switch state; API keys/admin token stay env-only; rolling rate/job-quota counters are in-memory and reset on restart. On startup, interrupted active jobs become `DONE`/`FAILED` with an explicit restart-failure report/log, DONE jobs with live previews become `EXPIRED` with `preview: null` and a cleanup record/log (startup sweep removes leftover sandboxes; no stale live-preview claims), and retained-expired jobs are purged. No secrets are persisted (store redaction runs before SQL writes).
 
 **Tradeoffs:**
 
 - Separate state and outcome make progress and result semantics clear, but clients must interpret both fields.
-- Immediate failed-sandbox teardown saves resources and reduces exposure, but any diagnostics not collected before teardown are lost.
-- Seven-day retention supports later review, but retains repo-derived data; user deletion and automatic expiry need verifiable behavior.
-- A defined retention period simplifies implementation but still needs user approval before it becomes accepted policy.
-
-**Needs input:** Confirm seven days or choose another retention period and deletion SLA.
+- Immediate failed-sandbox teardown saves resources and reduces exposure, but diagnostics not collected before teardown are lost.
+- Three-day retention balances review time against repository-derived data exposure; auto purge plus owner deletion gives verifiable removal. Longer retention or commit-SHA caching remains a separate decision (D20).
+- SQLite avoids a dependency/service for a solo prototype and survives process restarts, but is single-host/single-process; multi-instance hosting needs the future PostgreSQL adapter.
+- Startup recovery marks interrupted work failed and expires previews rather than pretending they survived; previews are never resurrected.
+- Owner-only terminal deletion avoids introducing cancellation lifecycle/outcome semantics in F7.5.
 
 ## D19. Measure reliability against a fixed benchmark set
 
@@ -344,7 +349,7 @@ The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate agains
 - **Network:** Exact approved GitHub and package-registry hostnames, and support for registry mirrors.
 - **Limits:** Exact CPU, memory, disk, repository-size, and setup-time caps. No provider pricing or limit values have been verified.
 - **Preview:** Exact lifetime inside 25–30 minutes; domain and URL implementation.
-- **Retention:** Confirm the proposed seven-day report retention and deletion SLA.
+- **Retention:** Resolved in accepted D18/F7.5 — 3 days after `DONE`; owner-only terminal delete (immediate, 204) plus auto purge; persisted ownership/kill switch; quota counters reset on restart; no secrets persisted. Follow-ups: D20 cache retention, future PostgreSQL adapter, longer retention if needed.
 - **Cache:** Retention and invalidation/version-key policy.
 - **MCP:** Select SDK and target client matrix; confirm Tasks extension support and decide fallback behavior before fixing schemas.
 - **Scope:** Define precise Spring Boot/Dockerfile behavior and treatment of submodules and Git LFS.

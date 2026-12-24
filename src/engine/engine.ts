@@ -20,7 +20,7 @@ import {
 	sampleRuntimeMetrics,
 	unavailableRuntimeMetric,
 } from "../jobs/runtime-metrics.js";
-import type { InMemoryJobStore } from "../jobs/store.js";
+import type { JobStore } from "../jobs/store.js";
 import type {
 	CommandStep,
 	Job,
@@ -45,7 +45,7 @@ import { buildDeterministicReport } from "./report/deterministic.js";
 import { mergeRepositoryReportV1 } from "./report/merge.js";
 
 export interface EngineDependencies {
-	store: InMemoryJobStore;
+	store: JobStore;
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
 	preview?: PreviewOptions;
@@ -97,18 +97,19 @@ export interface ServiceStatus {
 }
 
 export interface AnalysisEngine {
-	startJob(repoUrl: string): Job;
+	startJob(repoUrl: string, options?: { owner?: string }): Job;
 	getJob(id: JobId): Job;
 	listJobs(): Job[];
+	deleteJob(id: JobId): boolean;
 	getReport(id: JobId): RepositoryReportV1 | null;
 	getStatus(): Promise<ServiceStatus>;
 }
 
 export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 	return {
-		startJob(repoUrl: string): Job {
+		startJob(repoUrl: string, options?: { owner?: string }): Job {
 			parseGitHubRepoUrl(repoUrl);
-			const job = deps.store.create({ repoUrl });
+			const job = deps.store.create({ repoUrl, owner: options?.owner });
 			void runJob(deps, job.id);
 			return job;
 		},
@@ -117,6 +118,9 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 		},
 		listJobs(): Job[] {
 			return deps.store.list();
+		},
+		deleteJob(id: JobId): boolean {
+			return deps.store.deleteJob(id);
 		},
 		getReport(id: JobId): RepositoryReportV1 | null {
 			const job = deps.store.get(id);
@@ -638,7 +642,7 @@ async function execStep(
 	label: string,
 	command: string,
 	steps: CommandStep[],
-	store: InMemoryJobStore,
+	store: JobStore,
 	id: JobId,
 ): Promise<ExecResult> {
 	const result = await provider.exec(sandbox, command, {
@@ -777,7 +781,7 @@ function commandOutcome(exitCode: number): CommandOutcome {
 
 function recordNonExecuted(
 	steps: CommandStep[],
-	store: InMemoryJobStore,
+	store: JobStore,
 	id: JobId,
 	phase: CommandStep["phase"],
 	label: string,
@@ -787,7 +791,7 @@ function recordNonExecuted(
 	store.appendLog(id, `outcome: ${phase} ${outcome} — ${label}`);
 }
 
-function logTail(store: InMemoryJobStore, id: JobId, output: string): void {
+function logTail(store: JobStore, id: JobId, output: string): void {
 	for (const line of boundedLogTail(output)) store.appendLog(id, line);
 }
 

@@ -1,5 +1,8 @@
 import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/api/app.js";
 import type { LlmClient } from "../../src/engine/ai/client.js";
@@ -8,7 +11,9 @@ import {
 	parseGitHubRepoUrl,
 	STEP_TIMEOUT_MS,
 } from "../../src/engine/engine.js";
-import { InMemoryJobStore } from "../../src/jobs/store.js";
+import { reconcilePersistedJobs } from "../../src/jobs/recovery.js";
+import { SqliteJobStore } from "../../src/jobs/sqlite-store.js";
+import { InMemoryJobStore, type JobStore } from "../../src/jobs/store.js";
 import type { Job, JobReport } from "../../src/jobs/types.js";
 import {
 	auditReportEvidence,
@@ -51,10 +56,12 @@ async function startTestApp(
 	preview = {},
 	llm: LlmClient | null = null,
 	access: TestAccessOptions = {},
+	providedStore?: JobStore,
 ) {
 	const provider = new FakeSandboxProvider(options);
+	const store = providedStore ?? new InMemoryJobStore();
 	const engine = createAnalysisEngine({
-		store: new InMemoryJobStore(),
+		store,
 		provider,
 		preview: { probe: async () => false, readyTimeoutMs: 20, ...preview },
 		llm,
@@ -70,6 +77,7 @@ async function startTestApp(
 		policy: access.policy ?? TEST_ACCESS_POLICY,
 		clock: access.clock,
 		getJobs: () => engine.listJobs(),
+		state: store,
 	});
 	const server = createApp({ engine, accessControl });
 	server.listen(0, "127.0.0.1");
@@ -80,6 +88,7 @@ async function startTestApp(
 		base: `http://127.0.0.1:${port}`,
 		provider,
 		accessControl,
+		store,
 	};
 }
 
@@ -2488,5 +2497,353 @@ describe("F7.6 authentication, quotas, rate limiting and kill switch", () => {
 				})
 			).status,
 		).toBe(401);
+	});
+});
+
+describe("F7.5 persistent storage, retention and deletion", () => {
+	const ALICE = "alice-api-key-123";
+	const BOB = "bob-api-key-456";
+	const ADMIN = "operator-admin-token";
+	const keys = { alice: ALICE, bob: BOB };
+	const noPreviewRepo: FakeRepoOptions = {
+		files: {
+			"package.json": JSON.stringify({ scripts: { build: "tsc" } }),
+			"package-lock.json": "{}",
+			"src/index.ts": "export {};\n",
+		},
+	};
+
+	function keyFetch(
+		base: string,
+		path: string,
+		key?: string,
+		init: RequestInit = {},
+	) {
+		const headers = new Headers(init.headers);
+		if (key) headers.set("authorization", `Bearer ${key}`);
+		return fetch(`${base}${path}`, { ...init, headers });
+	}
+
+	async function submitKey(
+		base: string,
+		key: string,
+		repoUrl = "https://github.com/owner/repo",
+	) {
+		return keyFetch(base, "/jobs", key, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ repoUrl }),
+		});
+	}
+
+	async function waitJob(
+		base: string,
+		key: string,
+		id: string,
+		until: (job: Job) => boolean = (job) =>
+			job.lifecycle === "DONE" || job.lifecycle === "EXPIRED",
+	) {
+		for (let i = 0; i < 400; i += 1) {
+			const response = await keyFetch(base, `/jobs/${id}`, key);
+			if (response.status === 404) return null;
+			const job = (await response.json()) as Job;
+			if (until(job)) return job;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		throw new Error("job did not reach expected state");
+	}
+
+	it("lets the owner delete only finished jobs without an active preview", async () => {
+		const { base, store } = await startTestApp(noPreviewRepo, {}, null, {
+			apiKeys: keys,
+		});
+		const started = await submitKey(base, ALICE);
+		expect(started.status).toBe(202);
+		const job = (await started.json()) as Job;
+		const done = await waitJob(base, ALICE, job.id);
+		expect(done?.lifecycle).toBe("DONE");
+		expect(
+			(await fetch(`${base}/jobs/${job.id}`, { method: "DELETE" })).status,
+		).toBe(401);
+		expect(
+			(await keyFetch(base, `/jobs/${job.id}`, BOB, { method: "DELETE" }))
+				.status,
+		).toBe(404);
+		const deleted = await keyFetch(base, `/jobs/${job.id}`, ALICE, {
+			method: "DELETE",
+		});
+		expect(deleted.status).toBe(204);
+		expect(await deleted.text()).toBe("");
+		expect((await keyFetch(base, `/jobs/${job.id}`, ALICE)).status).toBe(404);
+		expect((await keyFetch(base, `/jobs/${job.id}/report`, ALICE)).status).toBe(
+			404,
+		);
+		expect((await keyFetch(base, `/jobs/${job.id}/result`, ALICE)).status).toBe(
+			404,
+		);
+		expect(store.list()).toEqual([]);
+	});
+
+	it("refuses delete for active jobs and live previews until they finish", async () => {
+		const active = await startTestApp(
+			{ ...noPreviewRepo, createDelayMs: 250 },
+			{},
+			null,
+			{ apiKeys: keys },
+		);
+		const started = await submitKey(active.base, ALICE);
+		expect(started.status).toBe(202);
+		const job = (await started.json()) as Job;
+		const early = await keyFetch(active.base, `/jobs/${job.id}`, ALICE, {
+			method: "DELETE",
+		});
+		expect(early.status).toBe(409);
+		expect(await early.json()).toEqual({
+			error: "job is still active; only finished jobs can be deleted",
+		});
+		await waitJob(active.base, ALICE, job.id);
+		expect(
+			(
+				await keyFetch(active.base, `/jobs/${job.id}`, ALICE, {
+					method: "DELETE",
+				})
+			).status,
+		).toBe(204);
+
+		const preview = await startTestApp(
+			npmRepo,
+			{ probe: async () => true, lifetimeMs: 500 },
+			null,
+			{ apiKeys: keys },
+		);
+		const previewStart = await submitKey(preview.base, ALICE);
+		expect(previewStart.status).toBe(202);
+		const previewJob = (await previewStart.json()) as Job;
+		const previewDone = await waitJob(preview.base, ALICE, previewJob.id);
+		expect(previewDone?.lifecycle).toBe("DONE");
+		const live = await keyFetch(preview.base, `/jobs/${previewJob.id}`, ALICE, {
+			method: "DELETE",
+		});
+		expect(live.status).toBe(409);
+		expect(await live.json()).toEqual({
+			error: "job has an active preview; wait for expiry before deleting",
+		});
+		const expired = await waitJob(
+			preview.base,
+			ALICE,
+			previewJob.id,
+			(job) => job.lifecycle === "EXPIRED",
+		);
+		expect(expired?.lifecycle).toBe("EXPIRED");
+		expect(
+			(
+				await keyFetch(preview.base, `/jobs/${previewJob.id}`, ALICE, {
+					method: "DELETE",
+				})
+			).status,
+		).toBe(204);
+	});
+
+	it("purges jobs after the 3-day retention deadline and returns 404", async () => {
+		let now = Date.parse("2026-12-03T00:00:00.000Z");
+		const retentionMs = 3 * 24 * 60 * 60 * 1000;
+		const store = new InMemoryJobStore({
+			retentionMs,
+			clock: () => now,
+		});
+		const { base } = await startTestApp(
+			noPreviewRepo,
+			{},
+			null,
+			{
+				apiKeys: keys,
+			},
+			store,
+		);
+		const started = await submitKey(base, ALICE);
+		expect(started.status).toBe(202);
+		const job = (await started.json()) as Job;
+		const done = await waitJob(base, ALICE, job.id);
+		expect(done?.lifecycle).toBe("DONE");
+		now += retentionMs - 1;
+		expect(store.purgeExpired()).toBe(0);
+		expect((await keyFetch(base, `/jobs/${job.id}`, ALICE)).status).toBe(200);
+		now += 1;
+		expect(store.purgeExpired()).toBe(1);
+		expect((await keyFetch(base, `/jobs/${job.id}`, ALICE)).status).toBe(404);
+		expect((await keyFetch(base, `/jobs/${job.id}/report`, ALICE)).status).toBe(
+			404,
+		);
+	});
+
+	it("survives a simulated restart with jobs, reports, ownership and kill switch state", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "dry-runn-api-store-"));
+		const path = join(dir, "jobs.sqlite");
+		const repo: FakeRepoOptions = {
+			...noPreviewRepo,
+			files: {
+				...noPreviewRepo.files,
+				"README.md": "# Demo\nDeploy with token=persisted-secret-value\n",
+			},
+		};
+		try {
+			const store1 = new SqliteJobStore({ path });
+			const app1 = await startTestApp(
+				repo,
+				{},
+				null,
+				{
+					apiKeys: keys,
+					adminToken: ADMIN,
+				},
+				store1,
+			);
+			const started = await submitKey(app1.base, ALICE);
+			expect(started.status).toBe(202);
+			const job = (await started.json()) as Job;
+			const done = await waitJob(app1.base, ALICE, job.id);
+			expect(done?.lifecycle).toBe("DONE");
+			const reportBefore = (await (
+				await keyFetch(app1.base, `/jobs/${job.id}/report`, ALICE)
+			).json()) as RepositoryReportV1;
+			const activate = await keyFetch(app1.base, "/admin/kill-switch", ADMIN, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ active: true }),
+			});
+			expect(activate.status).toBe(200);
+			store1.close();
+
+			const store2 = new SqliteJobStore({ path });
+			try {
+				const recovery = reconcilePersistedJobs(store2);
+				expect(recovery.interrupted).toBe(0);
+				const app2 = await startTestApp(
+					repo,
+					{},
+					null,
+					{
+						apiKeys: keys,
+						adminToken: ADMIN,
+					},
+					store2,
+				);
+				expect(
+					(await keyFetch(app2.base, `/jobs/${job.id}`, ALICE)).status,
+				).toBe(200);
+				const reportAfter = (await (
+					await keyFetch(app2.base, `/jobs/${job.id}/report`, ALICE)
+				).json()) as RepositoryReportV1;
+				expect(reportAfter).toEqual(reportBefore);
+				expect(JSON.stringify(reportAfter)).not.toContain(
+					"persisted-secret-value",
+				);
+				expect((await keyFetch(app2.base, `/jobs/${job.id}`, BOB)).status).toBe(
+					404,
+				);
+				const state = await keyFetch(app2.base, "/admin/kill-switch", ADMIN);
+				expect(await state.json()).toEqual({ active: true });
+				const blocked = await submitKey(app2.base, ALICE);
+				expect(blocked.status).toBe(503);
+				const deactivate = await keyFetch(
+					app2.base,
+					"/admin/kill-switch",
+					ADMIN,
+					{
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ active: false }),
+					},
+				);
+				expect(await deactivate.json()).toEqual({ active: false });
+				const next = await submitKey(app2.base, ALICE);
+				expect(next.status).toBe(202);
+				const nextJob = (await next.json()) as Job;
+				expect((await waitJob(app2.base, ALICE, nextJob.id))?.lifecycle).toBe(
+					"DONE",
+				);
+			} finally {
+				store2.close();
+			}
+			const raw = readFileSync(path).toString("utf8");
+			expect(raw).not.toContain("persisted-secret-value");
+			for (const secret of [ALICE, BOB, ADMIN]) {
+				expect(raw).not.toContain(secret);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("expires persisted live previews on restart and records cleanup without stale preview claims", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "dry-runn-api-preview-restart-"));
+		const path = join(dir, "jobs.sqlite");
+		try {
+			const store1 = new SqliteJobStore({ path });
+			const previewOptions = { probe: async () => true, lifetimeMs: 3_600_000 };
+			const app1 = await startTestApp(
+				npmRepo,
+				previewOptions,
+				null,
+				{ apiKeys: keys, adminToken: ADMIN },
+				store1,
+			);
+			const started = await submitKey(app1.base, ALICE);
+			expect(started.status).toBe(202);
+			const job = (await started.json()) as Job;
+			const done = await waitJob(app1.base, ALICE, job.id);
+			expect(done?.lifecycle).toBe("DONE");
+			expect(done?.report?.preview).not.toBeNull();
+			store1.close();
+
+			const store2 = new SqliteJobStore({ path });
+			try {
+				const recovery = reconcilePersistedJobs(store2);
+				expect(recovery.expiredPreviews).toBe(1);
+				const app2 = await startTestApp(
+					npmRepo,
+					previewOptions,
+					null,
+					{ apiKeys: keys, adminToken: ADMIN },
+					store2,
+				);
+				const jobAfter = (await (
+					await keyFetch(app2.base, `/jobs/${job.id}`, ALICE)
+				).json()) as Job;
+				expect(jobAfter.lifecycle).toBe("EXPIRED");
+				expect(jobAfter.report?.preview).toBeNull();
+				expect(jobAfter.report?.runtime?.cleanup).toMatchObject({
+					stopped: false,
+					destroyed: true,
+					reason: expect.stringContaining("startup"),
+				});
+				expect(jobAfter.report?.logs.join("\n")).toContain(
+					"restart preview cleanup",
+				);
+				const report = (await (
+					await keyFetch(app2.base, `/jobs/${job.id}/report`, ALICE)
+				).json()) as RepositoryReportV1;
+				expect(report.preview.status).toBe("unavailable");
+				expect(report.preview.value).toBeNull();
+				expect(report.execution.logs.lines.join("\n")).toContain(
+					"restart preview cleanup",
+				);
+				expect(validateReport(report)).toEqual([]);
+				expect(auditReportEvidence(report)).toEqual([]);
+				expect(
+					(await keyFetch(app2.base, `/jobs/${job.id}/result`, ALICE)).status,
+				).toBe(404);
+				expect(
+					(await keyFetch(app2.base, `/jobs/${job.id}/report`, ALICE)).status,
+				).toBe(200);
+				expect((await keyFetch(app2.base, `/jobs/${job.id}`, BOB)).status).toBe(
+					404,
+				);
+			} finally {
+				store2.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

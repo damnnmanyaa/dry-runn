@@ -12,6 +12,9 @@ coverage/
 # OS
 .DS_Store
 
+# local persistent job store data
+.dry-runn/
+
 # local working notes, not part of the project
 docs/
 AGENTS.md

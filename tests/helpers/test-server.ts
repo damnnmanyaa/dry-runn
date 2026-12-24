@@ -24,8 +24,9 @@ export async function startTestServer(
 	options: FakeRepoOptions = {},
 ): Promise<TestServer> {
 	const provider = new FakeSandboxProvider(options);
+	const store = new InMemoryJobStore();
 	const engine = createAnalysisEngine({
-		store: new InMemoryJobStore(),
+		store,
 		provider,
 	});
 	const accessControl = new AccessControl({
@@ -41,6 +42,7 @@ export async function startTestServer(
 			globalConcurrentJobs: 100,
 		},
 		getJobs: () => engine.listJobs(),
+		state: store,
 	});
 	const server = createApp({ engine, accessControl });
 	server.listen(0, "127.0.0.1");

@@ -2,7 +2,7 @@ import type { SandboxHandle, SandboxProvider } from "../sandbox/provider.js";
 import type { CommandOutcome } from "./lifecycle.js";
 import { detectListeningPorts } from "./listening-ports.js";
 import { boundedLogTail } from "./logs.js";
-import type { InMemoryJobStore } from "./store.js";
+import type { JobStore } from "./store.js";
 import type {
 	JobId,
 	PreviewInfo,
@@ -368,7 +368,7 @@ async function waitForProcessExit(
 }
 
 export function schedulePreviewExpiry(
-	store: InMemoryJobStore,
+	store: JobStore,
 	provider: SandboxProvider,
 	id: JobId,
 	sandbox: SandboxHandle,

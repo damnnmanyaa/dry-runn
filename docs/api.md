@@ -27,6 +27,7 @@ Implemented in `src/api/app.ts`; tests in `tests/api/app.test.ts` encode these s
 | `GET /health` | — | 200 `{"status":"ok"}` | — |
 | `POST /jobs` | `{"repoUrl": string}` | 202 `Job` | 400 `{"error": string}`, 401, 429, 503 |
 | `GET /jobs/:id` | — | 200 `Job` | 401, 404 `{"error":"job not found"}`, 500 |
+| `DELETE /jobs/:id` | — | 204 no body (owner, terminal only) | 401, 404, 409 `{"error": string}` |
 | `GET /jobs/:id/result` | — | 200 `JobReport` when `lifecycle === "DONE"` | 401, 404 `{"error":"result not ready"}`, 404 `{"error":"job not found"}`, 500 |
 | `GET /admin/kill-switch` | admin Bearer | 200 `{"active": boolean}` | 401 |
 | `POST /admin/kill-switch` | admin Bearer, `{"active": boolean}` | 200 `{"active": boolean}` | 400, 401 |
@@ -226,15 +227,16 @@ Server-Sent Events stream.
 
 ### 3.3 `GET /jobs/:id/report` — E6 (implemented in F6.1/F6.2/F6.4/F6.6/F6.3/F6.5)
 
-Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observations, resource measurements and preview state at read time. Returns `200 RepositoryReportV1` for `DONE` or `EXPIRED` (merged `complete`/`partial`; failed runs, including clone failures, are valid partial reports). After `EXPIRED`, `preview` is `unavailable` with the expiry reason and the cleanup note is in `execution.logs`; the report stays retrievable while the in-memory job exists (audit P5). Before a terminal state or when no legacy report exists, returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport` for `DONE` only (404 after `EXPIRED`). The web report screen and MCP `get_job_result` read `/report`. F6.4 populates `issues[]` deterministically (stable codes, severity, confirmed flag, evidence, 50-issue cap). F6.6 bumped the v1 schema to `1.1.0` with optional `evidence` on execution steps/resource values and enforces the evidence audit described in `docs/report-schema.md`. F6.3 bumps the schema to `1.2.0` with optional `aiStatus` (`Reported<"available" | "unavailable">`) and populates validated `aiExplanations[]` once at job finish when the server has an LLM provider configured; missing credentials or provider/validation failure leave the deterministic report intact and record `aiStatus` unavailable with the reason in `execution.logs`. AI configuration is server-side only (`DRY_RUNN_LLM_API_KEY`, optional `DRY_RUNN_LLM_MODEL`/`DRY_RUNN_LLM_BASE_URL`); no new endpoint or request field is added and the sandbox never sees provider credentials. See `docs/report-schema.md` for targets and validation rules. F6.5 adds deterministic evidence-backed `developerNotes[]` facts plus optional validated AI suggestions labelled `kind: "suggestion"` (same host-side provider only, one bounded `notes` call, never executed); without AI credentials or provider availability the deterministic facts remain and no suggestions are fabricated. The Developer notes UI separates `Facts` and `Suggestions (never executed)` with evidence. F7.7 adds shared redaction before persistence and at API/MCP output: logs, errors, summaries, report/evidence strings, AI prompts/results and SSE payloads replace credential-like values with `[redacted]`; `POST /jobs` rejects URLs containing credentials with 400; malformed-request errors are redacted. See "Redaction and secrets" in `docs/report-schema.md` for rules and limits.
+Defined in §2. F6.1 added the deterministic base; F6.2 merges sandbox observations, resource measurements and preview state at read time. Returns `200 RepositoryReportV1` for `DONE` or `EXPIRED` (merged `complete`/`partial`; failed runs, including clone failures, are valid partial reports). After `EXPIRED`, `preview` is `unavailable` with the expiry reason and the cleanup note is in `execution.logs`; the report stays retrievable while the stored job exists (audit P5) — until the 3-day retention purge or an owner deletion after `DONE`/`EXPIRED`. Before a terminal state or when no legacy report exists, returns `404 {"error":"report not ready"}`; unknown job returns `404 {"error":"job not found"}`. `/jobs/:id/result` continues to return the legacy `JobReport` for `DONE` only (404 after `EXPIRED`). The web report screen and MCP `get_job_result` read `/report`. F6.4 populates `issues[]` deterministically (stable codes, severity, confirmed flag, evidence, 50-issue cap). F6.6 bumped the v1 schema to `1.1.0` with optional `evidence` on execution steps/resource values and enforces the evidence audit described in `docs/report-schema.md`. F6.3 bumps the schema to `1.2.0` with optional `aiStatus` (`Reported<"available" | "unavailable">`) and populates validated `aiExplanations[]` once at job finish when the server has an LLM provider configured; missing credentials or provider/validation failure leave the deterministic report intact and record `aiStatus` unavailable with the reason in `execution.logs`. AI configuration is server-side only (`DRY_RUNN_LLM_API_KEY`, optional `DRY_RUNN_LLM_MODEL`/`DRY_RUNN_LLM_BASE_URL`); no new endpoint or request field is added and the sandbox never sees provider credentials. See `docs/report-schema.md` for targets and validation rules. F6.5 adds deterministic evidence-backed `developerNotes[]` facts plus optional validated AI suggestions labelled `kind: "suggestion"` (same host-side provider only, one bounded `notes` call, never executed); without AI credentials or provider availability the deterministic facts remain and no suggestions are fabricated. The Developer notes UI separates `Facts` and `Suggestions (never executed)` with evidence. F7.7 adds shared redaction before persistence and at API/MCP output: logs, errors, summaries, report/evidence strings, AI prompts/results and SSE payloads replace credential-like values with `[redacted]`; `POST /jobs` rejects URLs containing credentials with 400; malformed-request errors are redacted. See "Redaction and secrets" in `docs/report-schema.md` for rules and limits.
 
-### 3.4 `DELETE /jobs/:id` — E7 (cancellation, optional per D22)
+### 3.4 `DELETE /jobs/:id` — E7 (implemented in F7.5 as terminal owner deletion)
 
-**Open decision.** D22 lists `cancel_job` as optional but leaves its semantics undefined, and D18's lifecycle has no `CANCELLED` value. This document therefore specifies the shape and leaves the state question open:
+Per accepted D18/F7.5, deletion applies only to finished jobs owned by the requesting client key:
 
-- Request: no body.
-- Success: 202, after which the sandbox is destroyed.
-- The resulting lifecycle and outcome must be agreed before implementation. Options are adding a terminal lifecycle value (a breaking contract change) or mapping to `DONE` with a new outcome. Do not implement until the owner decides.
+- Request: no body; `Authorization: Bearer <api-key>` required; the job must belong to that client (non-owner/unknown → 404).
+- Deletable: `lifecycle === "EXPIRED"`, or `lifecycle === "DONE"` with no live preview (`report.preview` absent). Active jobs (`QUEUED`…`RUNNING`) or a `DONE` job with a live preview return `409 {"error":"job is still active; only finished jobs can be deleted"}` or `409 {"error":"job has an active preview; wait for expiry before deleting"}`. No cancellation is performed; wait for completion/preview expiry.
+- Success: `204 No Content`; removes job, legacy `JobReport`, v1 report, AI result and ownership immediately. Subsequent reads return 404. There is no admin deletion endpoint.
+- `cancel_job` for active jobs remains undecided/out of scope (D22).
 
 ### 3.5 Authentication and abuse controls — E7 (implemented in F7.6)
 
@@ -242,12 +244,21 @@ Implemented per accepted D11:
 
 - **Routes:** static files, `/health` and `/status` are public; `POST /jobs` and all `/jobs/*` routes require `Authorization: Bearer <api-key>` (missing/invalid → 401 and `WWW-Authenticate: Bearer`). `/admin/kill-switch` requires `Authorization: Bearer <DRY_RUNN_ADMIN_TOKEN>`.
 - **Key config:** `DRY_RUNN_API_KEYS` is a JSON object mapping client labels to secrets, e.g. `{"local":"<long random key>","ci":"<another key>"}`. Keys are SHA-256 hashed in memory and compared with timing-safe equality; keys are never returned, logged or written to reports. Rotation is add/remove + restart. With no keys configured, all `/jobs` routes return 401. The admin token must differ from API keys.
-- **Ownership:** each job is owned by the client key that started it; other valid clients receive 404 `{"error":"job not found"}` for that job's status/result/report/events.
+- **Ownership:** each job is owned by the client key that started it; the owner label is persisted with the job (not the key secret), so ownership survives restart while the same key label remains configured. Other valid clients receive 404 `{"error":"job not found"}` for that job's status/result/report/events.
 - **Quotas/rate limits:** defaults per key are 2 concurrent jobs, 20 job starts per rolling hour and 60 API requests per rolling minute; global default is 5 concurrent jobs. Env overrides: `DRY_RUNN_QUOTA_CONCURRENT_JOBS_PER_KEY`, `DRY_RUNN_QUOTA_JOBS_PER_HOUR`, `DRY_RUNN_JOB_QUOTA_WINDOW_SECONDS`, `DRY_RUNN_RATE_LIMIT_REQUESTS_PER_MINUTE`, `DRY_RUNN_RATE_LIMIT_WINDOW_SECONDS`, `DRY_RUNN_CONCURRENT_JOBS_GLOBAL` (positive integers). Per-key rate/quota/concurrency failures return 429 with `Retry-After` integer seconds (`1` for concurrent-slot guidance; time until the rolling window frees for rate/quota); global concurrency returns 503. Invalid job requests roll back a job-quota reservation. Concurrency counts running jobs and DONE jobs with live previews until they expire.
-- **Kill switch (drain mode):** owner calls `GET /admin/kill-switch` to read state or `POST /admin/kill-switch` with `{"active":true|false}` using the admin Bearer token. While active, new `POST /jobs` returns 503 `{"error":"kill switch active"}`; in-flight jobs continue to completion/cleanup; existing status/report/log/event reads remain available for their owners; deactivation resumes new jobs. State is in memory and resets off on restart until F7.5; if `DRY_RUNN_ADMIN_TOKEN` is unset the endpoint is locked (401).
+- **Kill switch (drain mode):** owner calls `GET /admin/kill-switch` to read state or `POST /admin/kill-switch` with `{"active":true|false}` using the admin Bearer token. While active, new `POST /jobs` returns 503 `{"error":"kill switch active"}`; in-flight jobs continue to completion/cleanup; existing status/report/log/event reads remain available for their owners; deactivation resumes new jobs. Since F7.5 kill-switch state and job ownership persist in the job store across restarts; API keys/admin token stay env-only and rolling quota counters reset on restart. If `DRY_RUNN_ADMIN_TOKEN` is unset the endpoint is locked (401).
 - **Adapters:** the web page prompts for an API key, stores it in tab-scoped `sessionStorage`, sends Bearer headers on API/SSE calls, and keeps `/status` public. MCP `JobApiClient` sends `DRY_RUNN_API_KEY` as Bearer. Both receive 401/429/503 errors as `{"error": string}` (redacted errors per F7.7).
 
-### 3.6 Request size limit — E4/E7
+### 3.6 Persistent storage, recovery and retention — E7 (implemented in F7.5)
+
+- **Backend:** default SQLite via Node 24's built-in `node:sqlite` (`src/jobs/sqlite-store.ts`), file path from `DRY_RUNN_DB_PATH` (default `.dry-runn/jobs.sqlite`, gitignored). `DRY_RUNN_STORE=memory` keeps the in-memory store for tests/local development. Both implement the shared `JobStore` interface; a future PostgreSQL adapter can follow the same schema/migration path (schema version stored in `state`; unknown versions fail startup).
+- **Persisted data:** job lifecycle/outcome/reports/logs, legacy report + v1 report, AI result, timestamps, client ownership label, completion timestamp and kill-switch state. API keys/admin token remain env-only; rate-limit/job-quota rolling counters remain in memory and reset on restart. Redaction (F7.7) runs before every store write; no `.env` values or API keys are persisted.
+- **Retention:** jobs and reports are retained for **3 days after completion (`DONE`)** (default; `DRY_RUNN_REPORT_RETENTION_DAYS` positive integer override for operations/tests). Preview expiry does not extend retention; retained jobs are purged at startup, periodically (60 s), and when reconciliation runs. A `DONE` job with a live preview is only purged after `EXPIRED`.
+- **Owner deletion:** `DELETE /jobs/:id` for terminal owner jobs (see §3.4) removes all stored artefacts immediately.
+- **Restart reconciliation:** on startup after the provider leftover-sandbox sweep, active (`QUEUED`…`RUNNING`) jobs are marked `DONE`/`FAILED` with an explicit restart-failure report/error/log and terminal cleanup record; `DONE` jobs with live previews become `EXPIRED` with `preview: null`, a runtime cleanup record (`stopped:false`, `destroyed:true`, restart reason) and a cleanup log line. No preview is advertised as live after restart; expired previews keep runtime logs/metrics for retention. Then retention purge runs.
+- **Not built:** commit-SHA caching (D20), PostgreSQL, cancellation for active jobs, persistent key registry.
+
+### 3.7 Request size limit — E4/E7
 
 Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
 
@@ -258,7 +269,7 @@ Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
 | Start a run | form submit | `start_repo_preview` | `POST /jobs` |
 | Poll progress | execution screen | `get_job_status` | `GET /jobs/:id` |
 | Read the report | report screen | `get_job_result` | `GET /jobs/:id/report` (merged v1, F6.2; legacy `GET /jobs/:id/result` remains DONE-only) |
-| Cancel (future) | not planned | `cancel_job` (optional) | `DELETE /jobs/:id` (open semantics) |
+| Delete finished job (MCP future) | not planned | `cancel_job` (optional/future) | `DELETE /jobs/:id` (terminal owner delete, F7.5) |
 | System status | landing page | — | `GET /status` |
 
 Rules:
@@ -272,10 +283,12 @@ Rules:
 | Code | Meaning | Where |
 | --- | --- | --- |
 | 200 | Success | GET routes |
-| 202 | Job accepted or cancellation accepted | POST `/jobs`, future DELETE |
+| 202 | Job accepted | POST `/jobs` |
+| 204 | Deleted with no body | DELETE `/jobs/:id` (F7.5) |
 | 400 | Invalid request (bad URL, malformed JSON, empty body field) | POST `/jobs` |
 | 401 | Missing or invalid credentials | E7, all routes |
-| 404 | Unknown job, unknown route, or result not ready (preserved) | GET routes |
+| 404 | Unknown job, unknown route, result not ready, or non-owner job access (preserved) | GET routes, DELETE |
+| 409 | Job still active or preview still live when deleting | DELETE `/jobs/:id` (F7.5) |
 | 413 | Body too large | E4/E7 |
 | 429 | Quota or rate limit | E7 |
 | 500 | Unexpected internal failure | any |
@@ -313,8 +326,8 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | `GET /jobs/:id/events` | E2 | Live execution view |
 | `GET /jobs/:id/report` (v1) | E6 | Report model migration |
 | Report retained after `EXPIRED` | E6 | Fixes audit P5 |
-| `DELETE /jobs/:id` | E7 | Open semantics; owner decision first |
-| Auth, quotas, rate limits, ownership, admin kill switch (401/429/503, env-configured multi-key, drain mode, web key prompt, MCP Bearer) | F7.6 (implemented) | Accepted D11 decisions implemented; keys/kill-switch state in memory until F7.5 |
+| Persistent storage, 3-day retention, owner terminal DELETE (`204`/`409`), startup recovery, persisted ownership/kill switch (SQLite + memory fallback) | F7.5 (implemented) | Accepted D18 decisions implemented; SQLite single-process default; no cache/PostgreSQL/cancellation yet; documented in §3.4/§3.6 and `docs/architecture.md` |
+| Auth, quotas, rate limits, ownership, admin kill switch (401/429/503, env-configured multi-key, drain mode, web key prompt, MCP Bearer) | F7.6 (implemented) | Accepted D11 decisions implemented; ownership/kill switch persisted by F7.5; keys env-only and quota counters reset on restart |
 | Public preview policy | E7 | Depends on D9/D14 decisions |
 
 ## Out of scope

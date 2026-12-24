@@ -124,7 +124,7 @@ export function createApp(deps: AppDependencies): Server {
 					);
 				}
 				try {
-					const job = engine.startJob(repoUrl);
+					const job = engine.startJob(repoUrl, { owner: clientId });
 					reservation.commit(job.id);
 					return send(res, 202, job);
 				} catch (error) {
@@ -147,6 +147,30 @@ export function createApp(deps: AppDependencies): Server {
 				segments[0] === "jobs"
 			) {
 				return send(res, 200, ownedJob(segments[1] ?? ""));
+			}
+			if (
+				req.method === "DELETE" &&
+				segments.length === 2 &&
+				segments[0] === "jobs"
+			) {
+				const id = segments[1] ?? "";
+				const job = ownedJob(id);
+				const livePreview =
+					job.lifecycle === "DONE" && Boolean(job.report?.preview);
+				if (
+					job.lifecycle !== "EXPIRED" &&
+					(job.lifecycle !== "DONE" || livePreview)
+				) {
+					return send(res, 409, {
+						error: livePreview
+							? "job has an active preview; wait for expiry before deleting"
+							: "job is still active; only finished jobs can be deleted",
+					});
+				}
+				if (!engine.deleteJob(id)) throw new JobNotFoundError(id);
+				res.writeHead(204);
+				res.end();
+				return;
 			}
 			if (
 				req.method === "GET" &&
