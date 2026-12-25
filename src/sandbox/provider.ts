@@ -51,4 +51,5 @@ export interface SandboxProvider {
 	exposePort(sandbox: SandboxHandle, port: number): Promise<ExposedPort>;
 	destroy(sandbox: SandboxHandle): Promise<void>;
 	health(): Promise<boolean>;
+	destroyAll?(): Promise<number>;
 }

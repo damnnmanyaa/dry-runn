@@ -8,21 +8,21 @@ Interactive preview of web apps is planned as a second phase, after the report a
 
 ## Status
 
-This project is in its first phase. It runs the selected repository in a local Docker container, installs and builds it, and returns the result with an estimate of the RAM a local setup needs. An MCP server exposes the same job API to an agent, and a web app started in the sandbox can be opened as a temporary preview. Runtime RAM and CPU are measured over a brief startup window after the application starts, separately from setup RAM.
+This project is in its first phase. By default it runs the selected repository in a local Docker container (development-only), installs and builds it, and returns the result with an estimate of the RAM a local setup needs. A Modal Sandboxes VM runtime provider can be selected explicitly (F7.2; live account not yet validated and not a production-isolation claim until F7.8). An MCP server exposes the same job API to an agent, and a web app started in the sandbox can be opened as a temporary preview. Runtime RAM and CPU are measured over a brief startup window after the application starts, separately from setup RAM.
 
 | Area | State |
 | --- | --- |
 | TypeScript project, lint, typecheck, tests, build | Working |
 | Job model: lifecycle, outcome and report types | Defined |
 | Persistent job storage | Working: SQLite via Node 24 built-in `node:sqlite` (default `.dry-runn/jobs.sqlite`, `DRY_RUNN_DB_PATH` override) behind the `JobStore` interface; `DRY_RUNN_STORE=memory` keeps the non-persistent test/local fallback. Jobs, reports, AI results, ownership and kill-switch state survive restart; interrupted active jobs are marked failed and stale previews expire on startup; retention is 3 days after completion (`DRY_RUNN_REPORT_RETENTION_DAYS`); owners can `DELETE` finished jobs |
-| Sandbox provider interface | Defined and implemented for Docker |
-| Sandbox execution | Development only: one Docker container per job on the local machine; not a production isolation boundary. F7.1 provider evaluation recommends Modal Sandboxes VM runtime (proposed D23) with E2B Cloud as fallback; no production provider is implemented yet — see [hosted sandbox provider evaluation](docs/provider-evaluation.md) |
-| HTTP API | Working against the Docker sandbox; `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
+| Sandbox provider interface | Defined and implemented for Docker (development) and Modal Sandboxes VM runtime (F7.2, accepted D23); E2B Cloud remains the documented fallback |
+| Sandbox execution | Default: one local Docker container per job, development-only and not a production isolation boundary. Explicit `DRY_RUNN_SANDBOX_PROVIDER=modal` selects Modal Sandboxes (`runtime: "vm"`) from a prebuilt registry image; adapter and fake-client contract tests are implemented, but no live account is configured yet and the gated live test skips until credentials exist. No production-isolation claim until F7.8 — see [provider configuration](#sandbox-provider-configuration-f72) and [provider evaluation](docs/provider-evaluation.md) |
+| HTTP API | Working against the selected sandbox provider (Docker default; Modal configurable); `GET /status` reports sandbox availability and `GET /jobs/:id/events` streams status and logs |
 | Website | Working against the API |
 | Report model | Versioned v1 report at `GET /jobs/:id/report` merges deterministic repository findings with setup/runtime observations, resources and preview state; available after `DONE`/`EXPIRED` (including failed runs). Web report and MCP `get_job_result` consume it; legacy `/jobs/:id/result` remains DONE-only. Issues and warnings are derived deterministically with stable codes, confirmed vs unconfirmed states and evidence. Evidence references are audited across all sections and shown per section in the report UI. Optional AI explanations (schema 1.2.0) give a validated, evidence-grounded overview, architecture and failure/partial-run explanation with a dedicated AI section; disabled by default, and unavailable reasons are recorded without fabricated text. Developer notes combine deterministic evidence-backed facts (files to inspect, recorded commands, setup/environment/contribution guidance, unverified assumptions, validation outcome) with clearly labelled AI suggestions under `Suggestions (never executed)`; suggestions are never run automatically |
 | Repository detection | Working for npm, Yarn, pnpm, static sites and Python |
 | Python repositories | Setup only: installs from `requirements.txt` or `pyproject.toml` in a `.venv` inside the sandbox. No Python build step is attempted, and Python runtime/preview is not supported yet |
-| Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration, bounded runtime logs, detected listening port and a separate accessibility result (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) are reported; previews stay loopback-only with 25-minute expiry |
+| Runtime startup | Working: launched in the sandbox after setup; startup outcome, duration, bounded runtime logs, detected listening port and a separate accessibility result (`accessible`, `not_accessible`, `not_exposed`, `not_attempted`) are reported; Docker previews stay loopback-only with 25-minute expiry; Modal previews use provider encrypted tunnels |
 | Setup RAM estimate | Working from the measured container peak; measured peak and local estimate are reported separately. The margin is not calibrated against local machines yet — see [RAM estimation methodology](docs/ram-methodology.md) |
 | Runtime RAM & CPU | Working: measured over a bounded 1 s / 2-sample startup window after startup (peak current memory; Docker CPU counters when available), separate from setup RAM, with limit flags and honest unavailable reasons. No local runtime requirement is estimated |
 | MCP server | Working over stdio: `start_repo_preview`, `get_job_status`, `get_job_result` |
@@ -40,7 +40,7 @@ Setup RAM is reported as two separate values: the measured peak memory observed 
 
 ## Run it locally
 
-Requires Node 24 or newer and Docker Desktop running.
+Requires Node 24 or newer and Docker Desktop running for the default local development provider. Modal mode requires a built/pushed sandbox image and Modal credentials instead (below).
 
 ```sh
 npm install
@@ -99,11 +99,36 @@ Optional settings: `DRY_RUNN_LLM_MODEL` (default `gpt-4o-mini`) and `DRY_RUNN_LL
 
 ## Hosted sandbox direction
 
-No production sandbox provider is implemented yet. The local Docker container is development-only and must not be treated as production isolation. F7.1 compared Modal Sandboxes, E2B Cloud, Fly.io Machines and AWS Fargate against spec §11.5/§12 and proposes **Modal Sandboxes with the hardware-virtualized VM runtime** as the primary E7 provider, with **E2B Cloud** as fallback; this needs owner acceptance before F7.2 and live account limits/pricing still need verification. See the [provider evaluation](docs/provider-evaluation.md) and proposed D23 in `docs/decisions.md`.
+Accepted D23 selects **Modal Sandboxes with the hardware-virtualized VM runtime** (`runtime: "vm"`) as the primary E7 provider behind `SandboxProvider`, with E2B Cloud as the documented fallback. F7.2 implements the Modal adapter and explicit provider selection; the local Docker provider remains the default for development and must never be described as production isolation. No Modal account is configured yet, so live pricing/quota/region claims are unverified and the gated live test skips without credentials. F7.3 (network policy), F7.4 (final limits) and F7.8 (boundary validation) are still required before any production-isolation claim or hosted public preview (F7.9). See [provider configuration](#sandbox-provider-configuration-f72), the [provider evaluation](docs/provider-evaluation.md) and accepted D23 in `docs/decisions.md`.
+
+## Sandbox provider configuration (F7.2)
+
+`DRY_RUNN_SANDBOX_PROVIDER` selects the sandbox provider:
+
+- `docker` (default) — local development only, one Docker container per job. Previews are published on `127.0.0.1` only.
+- `modal` — Modal Sandboxes VM runtime. Requires host-side credentials and a prebuilt image:
+
+```sh
+# Build and push the sandbox image from docker/sandbox.Dockerfile (e.g. GHCR or Docker Hub).
+docker build -f docker/sandbox.Dockerfile -t ghcr.io/<owner>/dry-runn-sandbox:<tag> .
+docker push ghcr.io/<owner>/dry-runn-sandbox:<tag>
+
+# Run the server with the Modal provider. Keep credentials in the server environment only.
+DRY_RUNN_SANDBOX_PROVIDER=modal MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... DRY_RUNN_MODAL_IMAGE=ghcr.io/<owner>/dry-runn-sandbox:<tag> DRY_RUNN_API_KEYS='{"local":"replace-with-a-long-random-key"}' npm run dev
+```
+
+- Dependency: Modal mode uses the official Modal JavaScript SDK (`modal`) because Modal's API is authenticated gRPC with streaming exec; the SDK is loaded only when Modal mode is selected (local Docker mode does not load it).
+- Required env: `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` (Modal SDK authentication) and `DRY_RUNN_MODAL_IMAGE` (a registry reference; private-registry auth is not wired yet, so the image must be pullable by Modal). Optional `DRY_RUNN_MODAL_APP` overrides the app name (default `dry-runn-sandbox`).
+- Region: the provider default region is used; no region is pinned or overridden. Endpoint: Modal's default API endpoint. `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET` stay on the host service and are never logged, returned in reports or passed to repository code.
+- Sandbox settings: `runtime: "vm"`, request+hard limits of 2 CPU cores and 4096 MiB, `/workspace` workdir, and a 60-minute sandbox lifetime. These values are provisional development defaults; final limit policy is F7.4. No host mounts, host filesystem paths, host env, Modal secrets, volumes, OIDC identity token or repository URL are passed into the sandbox.
+- Network: F7.2 does not apply an outbound allowlist (F7.3); Modal's default outbound access applies. Do not treat this as the final network boundary.
+- Ports/previews: published preview ports (3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321) are attached as Modal encrypted tunnels; `exposePort` returns the provider tunnel URL and the 25-minute engine expiry still destroys the sandbox. Tunnel previews are basic provider exposure, not the secure hosted preview with custom domain/TLS/auth decisions (F7.9). Docker previews remain loopback-only.
+- Lifecycle/cleanup: sandboxes are tagged `dry-runn-managed=true`; startup `destroyAll` terminates tagged leftovers in the app. Destroy runs on success, failure, timeout and preview expiry; cleanup failures are surfaced (destroy rejects, runtime cleanup records `destroyed:false`, setup/non-runtime destroy failures appear in report errors/logs, and startup sweep failures are logged) rather than hidden. Stats read cgroup v2 files in the VM when present and otherwise report tracked sampled memory or unavailable values honestly.
+- Live tests: fake-client contract/cleanup tests run always; the live Modal smoke test is gated and skipped unless all of `MODAL_LIVE_TEST=1`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and `DRY_RUNN_MODAL_IMAGE` are set. No Modal account or credentials are committed. Until a live workspace/spend cap exists and F7.3/F7.4/F7.8 are complete, do not describe this as production isolation.
 
 ## Preview policy
 
-Previews are local only for now. Each preview is published on `127.0.0.1` and nothing else, so it is not reachable from your network or the internet. There is no preview domain, public URL or TLS yet; that work stays open and is tracked separately.
+With the default Docker provider, previews are local only: each preview is published on `127.0.0.1` and nothing else, so it is not reachable from your network or the internet. When the Modal provider is selected (F7.2), `exposePort` returns a Modal encrypted tunnel URL for the preview lifetime; this is a provider tunnel, not the secure hosted preview policy (custom domain/TLS/auth, F7.9). There is no preview domain yet; that work stays open and is tracked separately.
 
 - One preview at a time per job, from one container.
 - The page labels every preview as untrusted, and the sandbox gets no credentials.
@@ -133,7 +158,7 @@ src/
 ├── jobs/      lifecycle, result types, RAM and preview policy, in-memory store
 ├── mcp/       MCP server and API client (adapter)
 ├── report/    versioned report schema
-├── sandbox/   the sandbox provider interface, Docker provider and stub
+├── sandbox/   the sandbox provider interface, Docker provider, Modal provider (F7.2), selection and stub
 └── server.ts  entry point
 web/           the one-page website
 tests/         unit tests
@@ -141,4 +166,4 @@ tests/         unit tests
 
 ## Security note
 
-The service runs code from repositories you have not chosen to install, so that code must be treated as untrusted. Today repository code runs only in the local development Docker sandbox; that container is not a production isolation boundary. Production untrusted-code execution requires the hosted sandbox, network/resource limits, secret handling and boundary validation tracked in E7 (proposed D23 recommends Modal Sandboxes with the VM runtime, pending owner acceptance and live validation). Captured logs, errors and report/AI text pass through a shared best-effort redaction layer (`[redacted]`); `.env` values are never read, secret-like evidence paths are rejected, and submitted repository URLs containing credentials are refused. This is not a general secret scanner — see the redaction limits in `docs/report-schema.md`.
+The service runs code from repositories you have not chosen to install, so that code must be treated as untrusted. By default repository code runs in the local development Docker sandbox; explicitly selecting Modal (F7.2) sends it to a Modal VM-runtime sandbox from a prebuilt image. Neither is yet a validated production isolation boundary: F7.3 network policy, F7.4 final limits, F7.8 boundary validation and F7.9 hosted preview are still open, and no live Modal account has been verified. Captured logs, errors and report/AI text pass through a shared best-effort redaction layer (`[redacted]`); `.env` values are never read, secret-like evidence paths are rejected, and submitted repository URLs containing credentials are refused. This is not a general secret scanner — see the redaction limits in `docs/report-schema.md`.

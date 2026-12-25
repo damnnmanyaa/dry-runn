@@ -54,6 +54,24 @@ describe("analysis engine", () => {
 		expect(provider.liveCount()).toBe(0);
 	});
 
+	it("surfaces sandbox cleanup failure after a failed setup", async () => {
+		const provider = new FakeSandboxProvider({
+			...npmRepo,
+			exitCodes: { "git clone": 128 },
+			failDestroy: true,
+		});
+		const { engine } = engineWith(provider);
+		const job = engine.startJob("https://github.com/owner/repo");
+		const done = await untilDone(engine, job.id);
+		expect(done.outcome).toBe("FAILED");
+		expect(done.report?.errors).toContain(
+			"sandbox cleanup failed: destroy failed",
+		);
+		expect(
+			done.report?.logs.some((line) => line.includes("sandbox not destroyed")),
+		).toBe(true);
+	});
+
 	it("rejects invalid repository URLs before creating a job", () => {
 		const { engine, store } = engineWith();
 		expect(() => engine.startJob("https://gitlab.com/owner/repo")).toThrow(

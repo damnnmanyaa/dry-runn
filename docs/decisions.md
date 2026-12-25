@@ -327,9 +327,11 @@ Put the provider behind an internal client with a fake for tests. Default to an 
 
 ## D23. Use Modal Sandboxes (VM runtime) as the primary hosted sandbox provider
 
-**Status:** Proposed
+**Status:** Accepted (owner, 2026-12-24)
 
-**Decision:** Adopt Modal Sandboxes with the hardware-virtualized VM runtime (`runtime: "vm"`) as the primary production sandbox provider for E7/F7.2, implemented behind the existing `SandboxProvider` interface. Keep E2B Cloud as the documented fallback if owner review, account/billing, region availability, image flow, custom-domain cost or live validation rules Modal out. The local Docker provider remains development-only and must not be described as production isolation. F7.1 makes no production code or account changes; implementation and account setup begin only after owner acceptance and confirmation of live account limits/pricing.
+**Decision:** Adopt Modal Sandboxes with the hardware-virtualized VM runtime (`runtime: "vm"`) as the primary production sandbox provider for E7/F7.2, implemented behind the existing `SandboxProvider` interface. Keep E2B Cloud as the documented fallback if owner review, account/billing, region availability, image flow, custom-domain cost or live validation rules Modal out. The local Docker provider remains development-only and must not be described as production isolation.
+
+**Accepted implementation inputs (owner, 2026-12-24):** Modal VM runtime is the provider; no account is created yet, so F7.2 ships the adapter plus fake-client contract/cleanup tests and gated live-provider tests that skip clearly until credentials exist; the sandbox image is a prebuilt registry reference from `DRY_RUNN_MODAL_IMAGE` (built/pushed from `docker/sandbox.Dockerfile`; no image publishing in F7.2); region is left to the provider default (no region pin or region override env). Owner must create the workspace, configure a spend cap and push/pullable image before any live run, and confirm live pricing/quotas/regions then. No provider credentials or accounts are committed.
 
 The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate against spec §11.5/§12.1–12.4 using vendor documentation accessed 2026-12-03. Modal is recommended because it documents (1) a selectable hardware-virtualized VM runtime with its own kernel for untrusted code, (2) native CPU/memory request+limit controls and a 5-minute default / up to 24-hour configurable lifetime with termination reasons, (3) no inbound by default plus Outbound Policies with per-domain/CIDR allow/block, DNS filtering and encrypted-port/connect-token access, and (4) published per-second CPU/memory/egress rates. Fly Machines and Fargate were rejected for the E7 MVP because they shift egress firewalling, preview routing/auth, cleanup and resource guardrails onto us. Full matrix, caveats and sources: [Hosted sandbox provider evaluation](./provider-evaluation.md).
 
@@ -340,11 +342,11 @@ The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate agains
 - E2B is a close fallback with Firecracker microVMs, first-class TypeScript SDK and built-in public URL/token controls, but its Hobby 1-hour continuous-runtime cap is close to worst-case setup+preview, domain filtering has protocol/DNS caveats, custom domains require a self-managed proxy, and the memory usage rate was not visible on the captured pricing page.
 - Provider pricing, quotas, regions and latency are vendor-published claims from 2026-12-03, not live-account measurements; all remain unverified until checked in a test account.
 
-**Needs input:** Accept Modal (or choose E2B fallback); confirm test account/workspace ownership and budget/spend cap; confirm region/data-residency needs; confirm image registry/template flow and provider tunnel/custom-domain plan; resolve the open E7 inputs listed below. No provider credentials or accounts are committed.
+**Needs input (remaining):** Create/confirm the test workspace ownership and budget/spend cap; confirm the registry image repository and push/pull access; run live account verification for pricing/quotas/regions/failover; decide the provider tunnel/custom-domain path for F7.9; resolve the open E7 inputs listed below. No provider credentials or accounts are committed.
 
 ## Open decisions requiring product input
 
-- **Provider:** Accept proposed D23 (Modal Sandboxes VM runtime; E2B Cloud fallback) or choose another path before F7.2; confirm test account ownership and budget/spend cap.
+- **Provider:** Resolved — accepted D23 (Modal Sandboxes VM runtime; E2B fallback if live validation rules it out). Remaining operations inputs: test account/workspace ownership, budget/spend cap and live pricing/quota/region verification before any live run.
 - **Abuse controls:** Resolved in D11/F7.6 — env-configured labeled Bearer keys (`DRY_RUNN_API_KEYS`), per-key defaults (2 concurrent jobs, 20 job starts/hour, 60 requests/min), global cap 5, admin-token drain-mode kill switch (`DRY_RUNN_ADMIN_TOKEN` / `/admin/kill-switch`). Remaining follow-ups: self-service issuance/persistent key registry (F7.5), recalibration from observed costs, optional forced-termination kill-switch mode, edge limits for public `/health` and `/status`.
 - **Network:** Exact approved GitHub and package-registry hostnames, and support for registry mirrors.
 - **Limits:** Exact CPU, memory, disk, repository-size, and setup-time caps. No provider pricing or limit values have been verified.

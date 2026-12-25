@@ -133,9 +133,9 @@ Mapping to the job outcome: install/build `FAILED` → job `FAILED`; install/bui
 - `ram` and `cpu` — F5.4 measured runtime resources (see below).
 - `cleanup` — F5.5 runtime shutdown result (see below); omitted while a preview is still active or when no runtime process was started.
 
-Existing preview behaviour is preserved: a ready app returns the loopback-only `preview` URL with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
+Existing preview behaviour is preserved: a ready app returns the `preview` URL (loopback-only for Docker; a provider tunnel URL for Modal, §3.8) with the 25-minute expiry; a startup `FAILED` or `TIMED_OUT` leaves `preview: null` and gives the job outcome `PARTIAL`; a setup that cannot start any runtime records `runtime.startup: "NOT_SUPPORTED"` without failing the job. The `RUNNING` command row mirrors the runtime startup outcome.
 
-**Listening ports and accessibility (F5.3):** before probing, the runner reads `/proc/net/tcp` and `/proc/net/tcp6` inside the sandbox and probes only listening ports that are in the published preview port list (`PREVIEW_PORTS`: 3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321; published on `127.0.0.1` only). `runtime.accessibility` is `{ port, status, reason, url }`:
+**Listening ports and accessibility (F5.3):** before probing, the runner reads `/proc/net/tcp` and `/proc/net/tcp6` inside the sandbox and probes only listening ports that are in the published preview port list (`PREVIEW_PORTS`: 3000, 4173, 5000, 5173, 8000, 8080, 8081, 4321; the Docker development provider publishes them on `127.0.0.1` only; the Modal provider attaches encrypted tunnels per §3.8). `runtime.accessibility` is `{ port, status, reason, url }`:
 
 - `accessible` — an HTTP probe succeeded; `port` and `url` are set and the preview is created on that port.
 - `not_accessible` — published port(s) are listening but no HTTP response arrived before the readiness timeout; startup is `SUCCESS`, `preview` is `null`, job outcome is `PARTIAL`, and `reason` names the port(s).
@@ -260,7 +260,13 @@ Implemented per accepted D11:
 
 ### 3.7 Request size limit — E4/E7
 
-Maximum request body 64 KB. Over the limit → 413. Today the body is unbounded.
+Maximum request body 64 KB. Over the limit → 413.
+
+### 3.8 Sandbox provider configuration — E7 (implemented in F7.2)
+
+- `DRY_RUNN_SANDBOX_PROVIDER` selects `docker` (default, local development only) or `modal` (Modal Sandboxes VM runtime). No HTTP route or payload changes; `GET /status.sandbox` reports the selected provider's real `health()` result.
+- Modal requires host-side `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and a prebuilt registry reference in `DRY_RUNN_MODAL_IMAGE`; optional `DRY_RUNN_MODAL_APP` (default `dry-runn-sandbox`). Provider-default region is used (no region pin). Missing modal config fails server startup with an error naming only the missing env var(s); credential values are not logged, returned in reports or passed to sandboxes.
+- Sandboxes use `runtime: "vm"`, provisional request+hard limits 2 CPU cores / 4096 MiB and 60-minute lifetime (final limits in F7.4), `/workspace`, encrypted tunnels for published preview ports (`exposePort` returns the tunnel URL; Docker previews stay loopback-only), and the `dry-runn-managed=true` tag. No host mounts, host env, secrets, volumes, OIDC token or repo URL are passed into the sandbox. Startup `destroyAll` sweeps tagged leftovers; create readiness failure terminates the new sandbox; destroy/cleanup failures are surfaced. Outbound network restriction is F7.3; this is not yet a validated production isolation boundary (F7.8) and Modal preview URLs are not the F7.9 hosted-preview policy.
 
 ## 4. Adapter responsibilities
 
@@ -328,6 +334,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Report retained after `EXPIRED` | E6 | Fixes audit P5 |
 | Persistent storage, 3-day retention, owner terminal DELETE (`204`/`409`), startup recovery, persisted ownership/kill switch (SQLite + memory fallback) | F7.5 (implemented) | Accepted D18 decisions implemented; SQLite single-process default; no cache/PostgreSQL/cancellation yet; documented in §3.4/§3.6 and `docs/architecture.md` |
 | Auth, quotas, rate limits, ownership, admin kill switch (401/429/503, env-configured multi-key, drain mode, web key prompt, MCP Bearer) | F7.6 (implemented) | Accepted D11 decisions implemented; ownership/kill switch persisted by F7.5; keys env-only and quota counters reset on restart |
+| Modal VM runtime provider + explicit provider selection (D23 accepted; VM runtime, registry image, encrypted preview tunnels, tagged cleanup, fake contract tests, gated live smoke) | F7.2 (implemented) | Local Docker remains development-only; no live account/live validation yet; network/limits/preview boundary remain F7.3/F7.4/F7.8/F7.9; documented in §3.8 and `docs/architecture.md` |
 | Public preview policy | E7 | Depends on D9/D14 decisions |
 
 ## Out of scope
