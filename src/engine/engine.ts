@@ -348,6 +348,12 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		sampler.unref?.();
 
 		store.update(id, { lifecycle: "CLONING" });
+		if (provider.networkPolicy) {
+			store.appendLog(
+				id,
+				`network policy: ${provider.networkPolicy.description}`,
+			);
+		}
 		const clone = await execStep(
 			provider,
 			sandbox,

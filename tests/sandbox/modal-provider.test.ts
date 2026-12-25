@@ -1,6 +1,8 @@
+import { OutboundPolicy, OutboundRoute } from "modal";
 import { describe, expect, it } from "vitest";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import {
+	buildSdkOutboundPolicy,
 	MODAL_DEFAULTS,
 	MODAL_MANAGED_TAG,
 	type ModalAppLike,
@@ -12,6 +14,12 @@ import {
 	ModalSandboxProvider,
 	modalProviderConfigFromEnv,
 } from "../../src/sandbox/modal.js";
+import {
+	BASE_ALLOWED_HOSTS,
+	buildNetworkPolicy,
+	modalOutboundPolicyDescriptor,
+	NETWORK_POLICY_ENV,
+} from "../../src/sandbox/network-policy.js";
 import { MAX_COMMAND_OUTPUT_BYTES } from "../../src/sandbox/provider.js";
 import {
 	createSandboxProviderFromEnv,
@@ -145,7 +153,11 @@ type FoodSandbox = FakeModalSandbox;
 
 function providerWith(
 	client: FakeModalClient,
-	options: { publishedPorts?: number[]; timeout?: number } = {},
+	options: {
+		publishedPorts?: number[];
+		timeout?: number;
+		extraAllowedHosts?: string[];
+	} = {},
 ) {
 	return new ModalSandboxProvider({
 		client,
@@ -154,6 +166,7 @@ function providerWith(
 		readyTimeoutMs: 100,
 		tunnelTimeoutMs: 25,
 		execTimeoutMs: options.timeout ?? 1000,
+		extraAllowedHosts: options.extraAllowedHosts,
 	});
 }
 
@@ -203,8 +216,9 @@ describe("Modal Sandboxes provider contract", () => {
 			"ghcr.io/example/dry-runn-sandbox:abc123",
 		]);
 		const call = client.createCalls[0];
-		expect(call?.app).toEqual({ appId: "app-1" });
-		const params = call?.params;
+		if (!call) throw new Error("missing Modal create call");
+		expect(call.app).toEqual({ appId: "app-1" });
+		const params = call.params;
 		expect(params).toEqual({
 			runtime: "vm",
 			cpu: 2,
@@ -214,8 +228,14 @@ describe("Modal Sandboxes provider contract", () => {
 			timeoutMs: MODAL_DEFAULTS.timeoutMs,
 			workdir: "/workspace",
 			encryptedPorts: [3000, 5173],
+			outboundPolicy: modalOutboundPolicyDescriptor(buildNetworkPolicy()),
 			tags: { [MODAL_MANAGED_TAG]: "true" },
 		});
+		expect(params.outboundPolicy?.allowTlsDecryption).toBe(false);
+		expect(params.outboundPolicy?.routes).toEqual([
+			{ kind: "tls", domains: [...BASE_ALLOWED_HOSTS] },
+			{ kind: "block" },
+		]);
 		// Isolation/privacy: no host mounts, secrets, env, region pin or commands.
 		expect(params).not.toHaveProperty("volumes");
 		expect(params).not.toHaveProperty("secrets");
@@ -226,7 +246,15 @@ describe("Modal Sandboxes provider contract", () => {
 		expect(params).not.toHaveProperty("includeOidcIdentityToken");
 		expect(params).not.toHaveProperty("i6pn");
 		expect(params).not.toHaveProperty("blockNetwork");
-		expect(JSON.stringify(params)).not.toContain("github.com");
+		expect(params).not.toHaveProperty("outboundCidrAllowlist");
+		expect(params).not.toHaveProperty("outboundDomainAllowlist");
+		expect(params).not.toHaveProperty("unencryptedPorts");
+		expect(params).not.toHaveProperty("h2Ports");
+		expect(params).not.toHaveProperty("inboundCidrAllowlist");
+		expect(params.outboundPolicy?.routes.some((r) => r.kind === "tls")).toBe(
+			true,
+		);
+		expect(JSON.stringify(params.tags)).not.toContain("github.com");
 		expect(client.created[0]?.waitReadyCalls).toBe(1);
 
 		const second = await provider.create({
@@ -235,6 +263,48 @@ describe("Modal Sandboxes provider contract", () => {
 		expect(second.id).toBe("sb-2");
 		expect(client.appCalls).toHaveLength(1);
 		expect(client.imageCalls).toHaveLength(2);
+	});
+
+	it("adds validated mirror hosts to the TLS outbound policy and reports policy metadata", async () => {
+		const client = fakeClient();
+		const provider = providerWith(client, {
+			extraAllowedHosts: ["mirror.example.com", "*.cdn.example.net"],
+		});
+		await provider.create({ repoUrl: "https://github.com/owner/repo" });
+		const policy = client.createCalls[0]?.params.outboundPolicy;
+		expect(policy).toEqual({
+			allowTlsDecryption: false,
+			routes: [
+				{
+					kind: "tls",
+					domains: [
+						...BASE_ALLOWED_HOSTS,
+						"*.cdn.example.net",
+						"mirror.example.com",
+					],
+				},
+				{ kind: "block" },
+			],
+		});
+		expect(provider.networkPolicy).toMatchObject({ enforced: true });
+		expect(provider.networkPolicy.description).toContain("default deny");
+		expect(provider.networkPolicy.description).toContain("mirror.example.com");
+		expect(provider.networkPolicy.description).toContain("IP literals blocked");
+		expect(() =>
+			providerWith(client, { extraAllowedHosts: ["169.254.169.254"] }),
+		).toThrow(/IP addresses/);
+	});
+
+	it("builds a valid Modal SDK OutboundPolicy with TLS routes then default block", () => {
+		const descriptor = modalOutboundPolicyDescriptor(
+			buildNetworkPolicy(["mirror.example.com"]),
+		);
+		const policy = buildSdkOutboundPolicy(descriptor, {
+			OutboundPolicy,
+			OutboundRoute,
+		});
+		expect(policy).toBeInstanceOf(OutboundPolicy);
+		expect(() => policy._validate()).not.toThrow();
 	});
 
 	it("terminates the sandbox if readiness fails and does not retain the handle", async () => {
@@ -555,7 +625,26 @@ describe("Modal provider config and selection", () => {
 			timeoutMs: MODAL_DEFAULTS.timeoutMs,
 			readyTimeoutMs: MODAL_DEFAULTS.readyTimeoutMs,
 			tunnelTimeoutMs: MODAL_DEFAULTS.tunnelTimeoutMs,
+			extraAllowedHosts: [],
 		});
+		const withExtra = modalProviderConfigFromEnv({
+			MODAL_TOKEN_ID: secretId,
+			MODAL_TOKEN_SECRET: secretKey,
+			DRY_RUNN_MODAL_IMAGE: "ghcr.io/example/sandbox:latest",
+			[NETWORK_POLICY_ENV]: " mirror.example.com , *.cdn.example.net ",
+		});
+		expect(withExtra.extraAllowedHosts).toEqual([
+			"*.cdn.example.net",
+			"mirror.example.com",
+		]);
+		expect(() =>
+			modalProviderConfigFromEnv({
+				MODAL_TOKEN_ID: secretId,
+				MODAL_TOKEN_SECRET: secretKey,
+				DRY_RUNN_MODAL_IMAGE: "ghcr.io/example/sandbox:latest",
+				[NETWORK_POLICY_ENV]: "169.254.169.254",
+			}),
+		).toThrow(ModalConfigError);
 	});
 
 	it("selects Docker by default and Modal only when explicitly configured", async () => {
@@ -570,6 +659,10 @@ describe("Modal provider config and selection", () => {
 		const docker = await createSandboxProviderFromEnv({}, [3000]);
 		expect(docker.kind).toBe("docker");
 		expect(docker.provider).toBeInstanceOf(DockerSandboxProvider);
+		expect(docker.provider.networkPolicy).toMatchObject({ enforced: false });
+		expect(docker.provider.networkPolicy?.description).toContain(
+			"not enforced",
+		);
 
 		await expect(
 			createSandboxProviderFromEnv({}, [3000]),

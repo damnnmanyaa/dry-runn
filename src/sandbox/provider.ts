@@ -40,6 +40,11 @@ export interface ExposedPort {
 	expiresAt: string | null;
 }
 
+export interface NetworkPolicyInfo {
+	enforced: boolean;
+	description: string;
+}
+
 export interface SandboxProvider {
 	create(input: CreateSandboxInput): Promise<SandboxHandle>;
 	exec(
@@ -52,4 +57,5 @@ export interface SandboxProvider {
 	destroy(sandbox: SandboxHandle): Promise<void>;
 	health(): Promise<boolean>;
 	destroyAll?(): Promise<number>;
+	readonly networkPolicy?: NetworkPolicyInfo;
 }

@@ -159,9 +159,11 @@ This document records product and architecture decisions agreed for Dry-runn. It
 
 ## D12. Restrict sandbox network egress
 
-**Status:** Proposed
+**Status:** Accepted (owner, 2026-12-25)
 
 **Decision:** Permit outbound requests only to GitHub and approved package registries. Block private/internal address ranges and cloud metadata endpoints, including `169.254.169.254`. Enforce policy at the network boundary, including protections against DNS rebinding and redirects to blocked destinations.
+
+**Accepted implementation (F7.3):** Baseline TLS/443 allowlist: `github.com`, `*.github.com`, `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`. Plain HTTP, SSH/git protocol, other ports, IP literals and private/link-local/metadata targets are denied; default action is deny. Modal enforces this at sandbox creation via an Outbound Policy with TLS SNI routes and a final `any().block()` route (no TLS decryption) before any repository code runs. Registry mirrors are supported through `DRY_RUNN_NETWORK_EXTRA_HOSTS` (comma-separated exact public hostnames or leading `*.` wildcards; validated, no IPs/private names/schemes/ports/paths; max 32). Policy violations surface as failed commands with the active policy recorded in execution logs. Local Docker remains development-only and does not enforce outbound policy (bridge egress unrestricted); this is documented as a gap, not a production boundary. DNS filtering and destination pinning come from Modal's default-blocking policy; redirects to unapproved destinations fail on the new connection. Residual caveat: TLS SNI routes do not decrypt traffic, so the provider documents a TLS domain-fronting limitation; F7.8 validates the boundary.
 
 **Tradeoffs:**
 
@@ -169,7 +171,7 @@ This document records product and architecture decisions agreed for Dry-runn. It
 - Domain-based rules are easier to operate than unrestricted egress, but registries may use CDNs or redirect to other domains; the approved destination set must be maintained.
 - IP-range blocking is necessary but insufficient by itself if hostname resolution and redirects are not checked at connection time.
 
-**Needs input:** Exact GitHub/package-registry host list and whether registry mirrors are supported.
+**Needs input (resolved F7.3):** Baseline GitHub/npm/Yarn/PyPI hosts approved; registry mirrors supported through validated `DRY_RUNN_NETWORK_EXTRA_HOSTS`; Modal TLS SNI routes chosen; local Docker documented as not enforcing egress.
 
 ## D13. Threat-model repository code as hostile
 
@@ -348,7 +350,7 @@ The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate agains
 
 - **Provider:** Resolved — accepted D23 (Modal Sandboxes VM runtime; E2B fallback if live validation rules it out). Remaining operations inputs: test account/workspace ownership, budget/spend cap and live pricing/quota/region verification before any live run.
 - **Abuse controls:** Resolved in D11/F7.6 — env-configured labeled Bearer keys (`DRY_RUNN_API_KEYS`), per-key defaults (2 concurrent jobs, 20 job starts/hour, 60 requests/min), global cap 5, admin-token drain-mode kill switch (`DRY_RUNN_ADMIN_TOKEN` / `/admin/kill-switch`). Remaining follow-ups: self-service issuance/persistent key registry (F7.5), recalibration from observed costs, optional forced-termination kill-switch mode, edge limits for public `/health` and `/status`.
-- **Network:** Exact approved GitHub and package-registry hostnames, and support for registry mirrors.
+- **Network:** Resolved in accepted D12/F7.3 — baseline TLS/443 allowlist, validated `DRY_RUNN_NETWORK_EXTRA_HOSTS` for public mirrors, Modal TLS SNI routes with default deny, Docker development gap documented. Remaining follow-up: live Modal network validation once an account exists; F7.4 still needs exact limits.
 - **Limits:** Exact CPU, memory, disk, repository-size, and setup-time caps. No provider pricing or limit values have been verified.
 - **Preview:** Exact lifetime inside 25–30 minutes; domain and URL implementation.
 - **Retention:** Resolved in accepted D18/F7.5 — 3 days after `DONE`; owner-only terminal delete (immediate, 204) plus auto purge; persisted ownership/kill switch; quota counters reset on restart; no secrets persisted. Follow-ups: D20 cache retention, future PostgreSQL adapter, longer retention if needed.
