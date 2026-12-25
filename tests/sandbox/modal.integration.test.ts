@@ -46,4 +46,35 @@ describe.skipIf(!live)("Modal Sandboxes live provider", () => {
 		const leftover = await provider.destroyAll();
 		expect(leftover).toBeGreaterThanOrEqual(0);
 	}, 180_000);
+
+	it("allows approved TLS destinations and blocks unapproved hosts and metadata IP literals", async () => {
+		const provider = await createModalProviderFromEnv(process.env, [3000]);
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const clone = await provider.exec(
+				sandbox,
+				"git ls-remote --heads https://github.com/octocat/Hello-World.git",
+				{ timeoutMs: 60_000 },
+			);
+			expect(clone.exitCode).toBe(0);
+			expect(clone.stdout).toContain("refs/heads/");
+
+			for (const blockedUrl of [
+				"https://example.com/",
+				"https://169.254.169.254/latest/meta-data/",
+			]) {
+				const blocked = await provider.exec(
+					sandbox,
+					`node -e "fetch('${blockedUrl}', { signal: AbortSignal.timeout(10000) }).then(() => process.exit(0), () => process.exit(42))"`,
+					{ timeoutMs: 20_000 },
+				);
+				expect(blocked.exitCode, blockedUrl).toBe(42);
+			}
+		} finally {
+			await provider.destroy(sandbox);
+		}
+		expect(await provider.destroyAll()).toBeGreaterThanOrEqual(0);
+	}, 180_000);
 });

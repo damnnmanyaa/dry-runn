@@ -54,6 +54,25 @@ describe("analysis engine", () => {
 		expect(provider.liveCount()).toBe(0);
 	});
 
+	it("records the active network policy and failed setup outcome in logs", async () => {
+		const description =
+			"outbound TLS/443 allowlist enforced (default deny; TLS SNI routes)";
+		const provider = new FakeSandboxProvider({
+			...npmRepo,
+			exitCodes: { "npm ci": 1 },
+			networkPolicy: { enforced: true, description },
+		});
+		const { engine } = engineWith(provider);
+		const job = engine.startJob("https://github.com/owner/repo");
+		const done = await untilDone(engine, job.id);
+		expect(done.outcome).not.toBe("SUCCESS");
+		expect(done.report?.logs).toContain(`network policy: ${description}`);
+		expect(
+			done.report?.executedCommands.find((step) => step.command === "npm ci")
+				?.outcome,
+		).toBe("FAILED");
+	});
+
 	it("surfaces sandbox cleanup failure after a failed setup", async () => {
 		const provider = new FakeSandboxProvider({
 			...npmRepo,

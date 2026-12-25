@@ -1,10 +1,21 @@
 import {
+	buildNetworkPolicy,
+	type ModalOutboundPolicyLike,
+	modalOutboundPolicyDescriptor,
+	NETWORK_POLICY_ENV,
+	NetworkPolicyError,
+	networkPolicyDescription,
+	type OutboundNetworkPolicy,
+	parseExtraAllowedHosts,
+} from "./network-policy.js";
+import {
 	type CreateSandboxInput,
 	type ExecOptions,
 	type ExecResult,
 	type ExposedPort,
 	MAX_COMMAND_OUTPUT_BYTES,
 	type MemoryMeasurementMethod,
+	type NetworkPolicyInfo,
 	type SandboxHandle,
 	type SandboxProvider,
 	type SandboxStats,
@@ -71,6 +82,7 @@ export interface ModalCreateParamsLike {
 	timeoutMs: number;
 	workdir: string;
 	encryptedPorts?: number[];
+	outboundPolicy?: ModalOutboundPolicyLike;
 	tags: Record<string, string>;
 }
 
@@ -107,6 +119,7 @@ export interface ModalProviderConfig {
 	timeoutMs: number;
 	readyTimeoutMs: number;
 	tunnelTimeoutMs: number;
+	extraAllowedHosts: string[];
 }
 
 export interface ModalSandboxProviderOptions {
@@ -120,6 +133,7 @@ export interface ModalSandboxProviderOptions {
 	readyTimeoutMs?: number;
 	tunnelTimeoutMs?: number;
 	execTimeoutMs?: number;
+	extraAllowedHosts?: string[];
 }
 
 export function modalProviderConfigFromEnv(
@@ -144,6 +158,15 @@ export function modalProviderConfigFromEnv(
 		);
 	}
 	const appName = env.DRY_RUNN_MODAL_APP?.trim() || MODAL_DEFAULTS.appName;
+	let extraAllowedHosts: string[];
+	try {
+		extraAllowedHosts = parseExtraAllowedHosts(env[NETWORK_POLICY_ENV]);
+	} catch (error) {
+		if (error instanceof NetworkPolicyError) {
+			throw new ModalConfigError(error.message);
+		}
+		throw error;
+	}
 	return {
 		tokenId,
 		tokenSecret,
@@ -154,6 +177,7 @@ export function modalProviderConfigFromEnv(
 		timeoutMs: MODAL_DEFAULTS.timeoutMs,
 		readyTimeoutMs: MODAL_DEFAULTS.readyTimeoutMs,
 		tunnelTimeoutMs: MODAL_DEFAULTS.tunnelTimeoutMs,
+		extraAllowedHosts,
 	};
 }
 
@@ -162,11 +186,35 @@ export interface ModalSdkClientOptions {
 	tokenSecret: string;
 }
 
+export interface ModalSdkPolicyClasses {
+	OutboundPolicy: typeof import("modal").OutboundPolicy;
+	OutboundRoute: typeof import("modal").OutboundRoute;
+}
+
+export function buildSdkOutboundPolicy(
+	descriptor: ModalOutboundPolicyLike,
+	sdk: ModalSdkPolicyClasses,
+): import("modal").OutboundPolicy {
+	if (descriptor.allowTlsDecryption !== false) {
+		throw new Error("only non-decrypting TLS outbound routes are supported");
+	}
+	const routes = descriptor.routes.map((route) => {
+		if (route.kind === "tls") {
+			return sdk.OutboundRoute.tls({ domains: [...route.domains] });
+		}
+		return sdk.OutboundRoute.any().block();
+	});
+	return new sdk.OutboundPolicy({
+		allowTlsDecryption: false,
+		routes,
+	});
+}
+
 export async function createModalSdkClient(
 	options: ModalSdkClientOptions,
 ): Promise<ModalClientLike> {
-	const { ModalClient } = await import("modal");
-	const client = new ModalClient({
+	const modal = await import("modal");
+	const client = new modal.ModalClient({
 		tokenId: options.tokenId,
 		tokenSecret: options.tokenSecret,
 	});
@@ -182,10 +230,23 @@ export async function createModalSdkClient(
 		},
 		sandboxes: {
 			create: async (app, image, params) => {
+				const sdkParams = { ...params } as Omit<
+					ModalCreateParamsLike,
+					"outboundPolicy"
+				> & { outboundPolicy?: import("modal").OutboundPolicy };
+				if (params.outboundPolicy) {
+					sdkParams.outboundPolicy = buildSdkOutboundPolicy(
+						params.outboundPolicy,
+						{
+							OutboundPolicy: modal.OutboundPolicy,
+							OutboundRoute: modal.OutboundRoute,
+						},
+					);
+				}
 				const sandbox = await client.sandboxes.create(
 					app as Parameters<typeof client.sandboxes.create>[0],
 					image as Parameters<typeof client.sandboxes.create>[1],
-					params as Parameters<typeof client.sandboxes.create>[2],
+					sdkParams as Parameters<typeof client.sandboxes.create>[2],
 				);
 				return sandbox as unknown as ModalSandboxLike;
 			},
@@ -217,6 +278,7 @@ export async function createModalProviderFromEnv(
 		timeoutMs: config.timeoutMs,
 		readyTimeoutMs: config.readyTimeoutMs,
 		tunnelTimeoutMs: config.tunnelTimeoutMs,
+		extraAllowedHosts: config.extraAllowedHosts,
 	});
 }
 
@@ -231,6 +293,8 @@ export class ModalSandboxProvider implements SandboxProvider {
 	private readonly readyTimeoutMs: number;
 	private readonly tunnelTimeoutMs: number;
 	private readonly execTimeoutMs: number;
+	private readonly outboundPolicy: OutboundNetworkPolicy;
+	readonly networkPolicy: NetworkPolicyInfo;
 	private readonly sandboxes = new Map<string, ModalSandboxLike>();
 	private readonly sampledPeak = new Map<string, number>();
 	private appPromise: Promise<ModalAppLike> | null = null;
@@ -248,6 +312,11 @@ export class ModalSandboxProvider implements SandboxProvider {
 		this.tunnelTimeoutMs =
 			options.tunnelTimeoutMs ?? MODAL_DEFAULTS.tunnelTimeoutMs;
 		this.execTimeoutMs = options.execTimeoutMs ?? MODAL_DEFAULTS.execTimeoutMs;
+		this.outboundPolicy = buildNetworkPolicy(options.extraAllowedHosts ?? []);
+		this.networkPolicy = {
+			enforced: true,
+			description: networkPolicyDescription(this.outboundPolicy),
+		};
 	}
 
 	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
@@ -261,6 +330,7 @@ export class ModalSandboxProvider implements SandboxProvider {
 			memoryLimitMiB: this.memoryMiB,
 			timeoutMs: this.timeoutMs,
 			workdir: WORKDIR,
+			outboundPolicy: modalOutboundPolicyDescriptor(this.outboundPolicy),
 			tags: { [MODAL_MANAGED_TAG]: "true" },
 		};
 		if (this.publishedPorts.length > 0) {

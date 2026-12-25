@@ -5,6 +5,7 @@ import type {
 	ExecResult,
 	ExposedPort,
 	MemoryMeasurementMethod,
+	NetworkPolicyInfo,
 	SandboxHandle,
 	SandboxProvider,
 	SandboxStats,
@@ -33,6 +34,7 @@ export interface FakeRepoOptions {
 	runtimeNeverStops?: boolean;
 	failDestroy?: boolean;
 	createDelayMs?: number;
+	networkPolicy?: NetworkPolicyInfo;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -43,6 +45,7 @@ const ok = (stdout = ""): ExecResult => ({
 });
 
 export class FakeSandboxProvider implements SandboxProvider {
+	readonly networkPolicy?: NetworkPolicyInfo;
 	readonly execCalls: string[] = [];
 	readonly execOptions: {
 		command: string;
@@ -58,7 +61,9 @@ export class FakeSandboxProvider implements SandboxProvider {
 	private runtimeAlive = false;
 	private counter = 0;
 
-	constructor(private readonly options: FakeRepoOptions = {}) {}
+	constructor(private readonly options: FakeRepoOptions = {}) {
+		this.networkPolicy = options.networkPolicy;
+	}
 
 	async create(input: CreateSandboxInput): Promise<SandboxHandle> {
 		if (this.options.createDelayMs) {

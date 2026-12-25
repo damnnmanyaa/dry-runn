@@ -9,6 +9,7 @@ import {
 	type ExecResult,
 	type ExposedPort,
 	MAX_COMMAND_OUTPUT_BYTES,
+	type NetworkPolicyInfo,
 	type SandboxHandle,
 	type SandboxProvider,
 	type SandboxStats,
@@ -67,6 +68,11 @@ export interface DockerSandboxOptions {
 }
 
 export class DockerSandboxProvider implements SandboxProvider {
+	readonly networkPolicy: NetworkPolicyInfo = {
+		enforced: false,
+		description:
+			"outbound network allowlist not enforced by the local Docker development provider; Docker bridge egress is unrestricted (development only)",
+	};
 	private readonly client: DockerClientLike;
 	private readonly image: string;
 	private readonly memoryBytes: number;

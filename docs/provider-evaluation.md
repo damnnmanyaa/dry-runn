@@ -6,7 +6,7 @@
 
 ## F7.2 implementation status
 
-F7.2 implements `ModalSandboxProvider` behind `SandboxProvider` with `runtime: "vm"`, a registry image from `DRY_RUNN_MODAL_IMAGE`, provider-default region (no region pin), host-side `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, encrypted tunnels for the published preview ports, managed tags for startup `destroyAll` cleanup, and no host mounts, secrets, env or OIDC identity token passed to the sandbox. Fake-client contract tests cover create/exec/stats/exposePort/destroy/cleanup; a live provider test is gated by `MODAL_LIVE_TEST=1` plus credentials and skipped without them. Resource defaults (2 CPU cores, 4096 MiB, 60-minute sandbox lifetime) are provisional until F7.4 sets final limits. This is an implemented adapter, not a production-isolation claim: F7.3 network restrictions, F7.4 limits and F7.8 boundary validation remain open.
+F7.2 implements `ModalSandboxProvider` behind `SandboxProvider` with `runtime: "vm"`, a registry image from `DRY_RUNN_MODAL_IMAGE`, provider-default region (no region pin), host-side `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, encrypted tunnels for the published preview ports, managed tags for startup `destroyAll` cleanup, and no host mounts, secrets, env or OIDC identity token passed to the sandbox. F7.3 adds the Modal Outbound Policy baseline at creation: TLS SNI routes for the approved GitHub/npm/Yarn/PyPI hosts plus validated `DRY_RUNN_NETWORK_EXTRA_HOSTS`, ending in `any().block()`; no plain HTTP/SSH/IP/CIDR routes. Fake-client contract tests cover create/exec/stats/exposePort/destroy/cleanup and the policy descriptor/SDK policy; live provider and live network smoke tests are gated by `MODAL_LIVE_TEST=1` plus credentials and skipped without them. Resource defaults (2 CPU cores, 4096 MiB, 60-minute sandbox lifetime) are provisional until F7.4 sets final limits. This is an implemented adapter, not a production-isolation claim: live network validation, F7.4 limits and F7.8 boundary validation remain open.
 
 ## Requirements used for the comparison
 
@@ -120,7 +120,7 @@ Record these with the owner before/while implementing E7:
 
 1. **Provider acceptance:** Resolved — Modal VM runtime accepted; test account/workspace ownership, budget/spend cap and live credentials/image push access remain open before live runs.
 2. **Regions/data residency:** Resolved for F7.2 — use the provider default region; confirm during live account validation whether a specific region/residency pin is needed.
-3. **Network:** exact allowed GitHub/registry/mirror hostnames and whether BYOP/proxy is required (F7.3).
+3. **Network:** Resolved in D12/F7.3 — baseline TLS/443 allowlist plus validated extra public mirror hosts env; Modal TLS SNI routes, default deny; local Docker gap documented. Live network test execution still waits for an account.
 4. **Limits:** default and maximum CPU/memory/disk/job-time/repository-size caps; spend limits (F7.4).
 5. **Preview:** use provider tunnel/connect token URL first or pay for custom domain plan; exact lifetime inside 25–30 min, domain/DNS/TLS owner (F7.9).
 6. **Retention:** persistent job/report retention and deletion SLA (F7.5).
