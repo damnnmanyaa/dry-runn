@@ -1,4 +1,10 @@
 import {
+	DEFAULT_RESOURCE_LIMITS,
+	type ResourceLimits,
+	ResourceLimitsConfigError,
+	resourceLimitsFromEnv,
+} from "../jobs/limits.js";
+import {
 	buildNetworkPolicy,
 	type ModalOutboundPolicyLike,
 	modalOutboundPolicyDescriptor,
@@ -26,9 +32,9 @@ export const MODAL_MANAGED_TAG = "dry-runn-managed";
 export const MODAL_DEFAULTS = {
 	appName: "dry-runn-sandbox",
 	imageEnv: "DRY_RUNN_MODAL_IMAGE",
-	cpu: 2,
-	memoryMiB: 4096,
-	timeoutMs: 60 * 60_000,
+	cpu: DEFAULT_RESOURCE_LIMITS.cpuCores,
+	memoryMiB: DEFAULT_RESOURCE_LIMITS.memoryMiB,
+	timeoutMs: DEFAULT_RESOURCE_LIMITS.sandboxLifetimeMs,
 	readyTimeoutMs: 60_000,
 	tunnelTimeoutMs: 10_000,
 	execTimeoutMs: 60_000,
@@ -138,6 +144,7 @@ export interface ModalSandboxProviderOptions {
 
 export function modalProviderConfigFromEnv(
 	env: NodeJS.ProcessEnv = process.env,
+	limits?: ResourceLimits,
 ): ModalProviderConfig {
 	const tokenId = env.MODAL_TOKEN_ID;
 	const tokenSecret = env.MODAL_TOKEN_SECRET;
@@ -159,10 +166,15 @@ export function modalProviderConfigFromEnv(
 	}
 	const appName = env.DRY_RUNN_MODAL_APP?.trim() || MODAL_DEFAULTS.appName;
 	let extraAllowedHosts: string[];
+	let resolvedLimits: ResourceLimits;
 	try {
 		extraAllowedHosts = parseExtraAllowedHosts(env[NETWORK_POLICY_ENV]);
+		resolvedLimits = limits ?? resourceLimitsFromEnv(env);
 	} catch (error) {
-		if (error instanceof NetworkPolicyError) {
+		if (
+			error instanceof NetworkPolicyError ||
+			error instanceof ResourceLimitsConfigError
+		) {
 			throw new ModalConfigError(error.message);
 		}
 		throw error;
@@ -172,9 +184,9 @@ export function modalProviderConfigFromEnv(
 		tokenSecret,
 		imageRef: imageRef.trim(),
 		appName,
-		cpu: MODAL_DEFAULTS.cpu,
-		memoryMiB: MODAL_DEFAULTS.memoryMiB,
-		timeoutMs: MODAL_DEFAULTS.timeoutMs,
+		cpu: resolvedLimits.cpuCores,
+		memoryMiB: resolvedLimits.memoryMiB,
+		timeoutMs: resolvedLimits.sandboxLifetimeMs,
 		readyTimeoutMs: MODAL_DEFAULTS.readyTimeoutMs,
 		tunnelTimeoutMs: MODAL_DEFAULTS.tunnelTimeoutMs,
 		extraAllowedHosts,
@@ -262,8 +274,9 @@ export async function createModalSdkClient(
 export async function createModalProviderFromEnv(
 	env: NodeJS.ProcessEnv = process.env,
 	publishedPorts: number[] = [],
+	limits?: ResourceLimits,
 ): Promise<ModalSandboxProvider> {
-	const config = modalProviderConfigFromEnv(env);
+	const config = modalProviderConfigFromEnv(env, limits);
 	const client = await createModalSdkClient({
 		tokenId: config.tokenId,
 		tokenSecret: config.tokenSecret,

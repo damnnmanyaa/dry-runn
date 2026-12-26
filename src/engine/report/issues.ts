@@ -121,7 +121,11 @@ export function deriveReportIssues(input: IssueDerivationInput): ReportIssue[] {
 		}
 	}
 
+	const repoSizeLimitError = legacy.errors.find((error) =>
+		/^Repository checkout exceeded the \d+ MiB limit/.test(error),
+	);
 	for (const error of legacy.errors) {
+		if (error === repoSizeLimitError) continue;
 		add("setup_error", "error", true, `Setup error: ${error}.`, [
 			evidence("observation", null, error),
 		]);
@@ -129,13 +133,19 @@ export function deriveReportIssues(input: IssueDerivationInput): ReportIssue[] {
 
 	if (job.outcome === "LIMIT_REACHED" && !limitHitIssued) {
 		limitHitIssued = true;
-		add(
-			"command_limit_hit",
-			"error",
-			true,
-			"A setup command hit the sandbox memory limit.",
-			[evidence("observation", null, "job outcome LIMIT_REACHED")],
-		);
+		if (repoSizeLimitError) {
+			add("repo_size_limit", "error", true, repoSizeLimitError, [
+				evidence("observation", null, repoSizeLimitError),
+			]);
+		} else {
+			add(
+				"command_limit_hit",
+				"error",
+				true,
+				"A setup command hit the sandbox memory limit.",
+				[evidence("observation", null, "job outcome LIMIT_REACHED")],
+			);
+		}
 	}
 
 	if (!limitHitIssued && requirements.setupRam.measuredPeak.limitHit === true) {

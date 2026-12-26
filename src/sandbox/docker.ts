@@ -111,6 +111,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 			ExposedPorts: exposed,
 			HostConfig: {
 				Memory: this.memoryBytes,
+				MemorySwap: this.memoryBytes,
 				NanoCpus: this.cpus * 1e9,
 				Privileged: false,
 				AutoRemove: false,

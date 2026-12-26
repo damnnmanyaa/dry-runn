@@ -1,6 +1,10 @@
 import { detectSetup } from "../detect/detect.js";
 import type { DetectionInput, SetupPlan } from "../detect/types.js";
 import type { CommandOutcome, JobOutcome } from "../jobs/lifecycle.js";
+import {
+	DEFAULT_RESOURCE_LIMITS,
+	type ResourceLimits,
+} from "../jobs/limits.js";
 import { boundedLogTail } from "../jobs/logs.js";
 import {
 	cleanupLogLine,
@@ -48,14 +52,15 @@ export interface EngineDependencies {
 	store: JobStore;
 	provider: SandboxProvider;
 	memoryLimitBytes?: number;
+	limits?: ResourceLimits;
 	preview?: PreviewOptions;
 	llm?: LlmClient | null;
 }
 
 export const STEP_TIMEOUT_MS = {
-	CLONING: 5 * 60_000,
-	INSTALLING: 10 * 60_000,
-	BUILDING: 10 * 60_000,
+	CLONING: DEFAULT_RESOURCE_LIMITS.cloneTimeoutMs,
+	INSTALLING: DEFAULT_RESOURCE_LIMITS.installTimeoutMs,
+	BUILDING: DEFAULT_RESOURCE_LIMITS.buildTimeoutMs,
 } as const;
 
 const OWNER_REPO = /^[A-Za-z0-9_.-]+$/;
@@ -149,6 +154,7 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 
 async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 	const { store, provider } = services;
+	const limits = services.limits ?? DEFAULT_RESOURCE_LIMITS;
 	const repoUrl = store.get(id).repoUrl;
 	const steps: CommandStep[] = [];
 	let sandbox: SandboxHandle | undefined;
@@ -363,11 +369,37 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			steps,
 			store,
 			id,
+			limits.cloneTimeoutMs,
 		);
 		if (clone.exitCode === OOM_EXIT_CODE) oomHit = true;
 		if (clone.exitCode !== 0) {
 			await finish(outcomeFor(clone.exitCode), {
-				summary: failureSummary("CLONING", "", clone.exitCode),
+				summary: failureSummary(
+					"CLONING",
+					"",
+					clone.exitCode,
+					limits.cloneTimeoutMs,
+				),
+			});
+			return;
+		}
+		const checkout = await checkRepositorySize(
+			provider,
+			sandbox,
+			limits.maxRepoCheckoutMiB,
+		);
+		if (checkout.unavailable) {
+			store.appendLog(
+				id,
+				`repository size check unavailable: ${checkout.unavailable}`,
+			);
+		}
+		if (checkout.exceeded) {
+			const reason = `Repository checkout exceeded the ${limits.maxRepoCheckoutMiB} MiB limit (${checkout.sizeMiB} MiB measured).`;
+			store.appendLog(id, `repository size: ${reason}`);
+			await finish("LIMIT_REACHED", {
+				summary: reason,
+				errors: [reason],
 			});
 			return;
 		}
@@ -425,8 +457,22 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 		): Promise<ExecResult> => {
 			currentPhase = phase;
 			try {
+				const timeoutMs =
+					phase === "INSTALLING"
+						? limits.installTimeoutMs
+						: limits.buildTimeoutMs;
 				const [result] = await Promise.all([
-					execStep(provider, handle, phase, command, command, steps, store, id),
+					execStep(
+						provider,
+						handle,
+						phase,
+						command,
+						command,
+						steps,
+						store,
+						id,
+						timeoutMs,
+					),
 					samplePeak(),
 				]);
 				await samplePeak();
@@ -469,6 +515,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 						"INSTALLING",
 						plan.commands.install,
 						result.exitCode,
+						limits.installTimeoutMs,
 					),
 					repository,
 					detectedCommands: detectedCommands(plan),
@@ -499,6 +546,7 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 						"BUILDING",
 						plan.commands.build,
 						result.exitCode,
+						limits.buildTimeoutMs,
 					),
 					repository,
 					detectedCommands: detectedCommands(plan),
@@ -657,6 +705,57 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 	}
 }
 
+async function checkRepositorySize(
+	provider: SandboxProvider,
+	sandbox: SandboxHandle,
+	limitMiB: number,
+): Promise<{
+	exceeded: boolean;
+	sizeMiB: number | null;
+	unavailable: string | null;
+}> {
+	try {
+		const result = await provider.exec(sandbox, "du -sk .", {
+			timeoutMs: 30_000,
+		});
+		if (result.exitCode !== 0) {
+			return {
+				exceeded: false,
+				sizeMiB: null,
+				unavailable: `du exited ${result.exitCode}`,
+			};
+		}
+		const raw = result.stdout.trim().split(/\s+/)[0];
+		if (!raw || !/^\d+$/.test(raw)) {
+			return {
+				exceeded: false,
+				sizeMiB: null,
+				unavailable: "du output was not a size in KiB",
+			};
+		}
+		const sizeKiB = Number(raw);
+		if (!Number.isSafeInteger(sizeKiB)) {
+			return {
+				exceeded: false,
+				sizeMiB: null,
+				unavailable: "du size was out of range",
+			};
+		}
+		const sizeMiB = Math.ceil(sizeKiB / 1024);
+		return {
+			exceeded: sizeKiB > limitMiB * 1024,
+			sizeMiB,
+			unavailable: null,
+		};
+	} catch (error) {
+		return {
+			exceeded: false,
+			sizeMiB: null,
+			unavailable: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
 async function execStep(
 	provider: SandboxProvider,
 	sandbox: SandboxHandle,
@@ -666,9 +765,10 @@ async function execStep(
 	steps: CommandStep[],
 	store: JobStore,
 	id: JobId,
+	timeoutMs: number,
 ): Promise<ExecResult> {
 	const result = await provider.exec(sandbox, command, {
-		timeoutMs: STEP_TIMEOUT_MS[phase],
+		timeoutMs,
 	});
 	steps.push({
 		phase,
@@ -768,6 +868,7 @@ function failureSummary(
 	phase: "CLONING" | "INSTALLING" | "BUILDING",
 	command: string,
 	exitCode: number,
+	timeoutMs: number,
 ): string {
 	const subject =
 		phase === "CLONING"
@@ -782,7 +883,6 @@ function failureSummary(
 				? " Preview startup was not attempted."
 				: "";
 	const commandPart = command ? `: \`${command}\`` : "";
-	const timeoutMs = STEP_TIMEOUT_MS[phase];
 	if (exitCode === TIMEOUT_EXIT_CODE) {
 		return `${subject} timed out after ${timeoutMs} ms${commandPart}.${later}`;
 	}

@@ -1,3 +1,8 @@
+import {
+	dockerSandboxOptionsFromLimits,
+	type ResourceLimits,
+	resourceLimitsFromEnv,
+} from "../jobs/limits.js";
 import { redactText } from "../security/redaction.js";
 import { DockerSandboxProvider } from "./docker.js";
 import { createModalProviderFromEnv, ModalConfigError } from "./modal.js";
@@ -25,16 +30,25 @@ export function sandboxProviderKindFromEnv(
 export async function createSandboxProviderFromEnv(
 	env: NodeJS.ProcessEnv = process.env,
 	publishedPorts: number[] = [],
+	limits?: ResourceLimits,
 ): Promise<{ provider: SandboxProvider; kind: SandboxProviderKind }> {
 	const kind = sandboxProviderKindFromEnv(env);
+	const resolvedLimits = limits ?? resourceLimitsFromEnv(env);
 	if (kind === "docker") {
 		return {
-			provider: new DockerSandboxProvider({ publishedPorts }),
+			provider: new DockerSandboxProvider({
+				publishedPorts,
+				...dockerSandboxOptionsFromLimits(resolvedLimits),
+			}),
 			kind,
 		};
 	}
 	try {
-		const provider = await createModalProviderFromEnv(env, publishedPorts);
+		const provider = await createModalProviderFromEnv(
+			env,
+			publishedPorts,
+			resolvedLimits,
+		);
 		return { provider, kind };
 	} catch (error) {
 		if (error instanceof ModalConfigError) throw error;

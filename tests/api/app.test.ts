@@ -727,6 +727,34 @@ describe("API", () => {
 		expect(report.setupRam?.measuredPeak.caveat).toMatch(/memory limit/);
 	});
 
+	it("reports an oversized repository checkout as LIMIT_REACHED with repo_size_limit and cleanup", async () => {
+		const { base, provider } = await startTestApp({
+			...npmRepo,
+			outputs: { "du -sk": "2097152\t.\n" },
+		});
+		const started = await submit(base);
+		expect((await waitForDone(base, started.id)).outcome).toBe("LIMIT_REACHED");
+		expect(provider.liveCount()).toBe(0);
+		expect(provider.execCalls.some((call) => call.startsWith("npm ci"))).toBe(
+			false,
+		);
+		const response = await authedFetch(`${base}/jobs/${started.id}/report`);
+		expect(response.status).toBe(200);
+		const report = (await response.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(report.header.overall.value).toBe("failed");
+		const codes = report.issues.map((issue) => issue.code);
+		expect(codes).toContain("repo_size_limit");
+		expect(codes).not.toContain("command_limit_hit");
+		const issue = report.issues.find((item) => item.code === "repo_size_limit");
+		expect(issue?.confirmed).toBe(true);
+		expect(issue?.message).toContain(
+			"Repository checkout exceeded the 1024 MiB limit",
+		);
+		expect(issue?.evidence.length).toBeGreaterThan(0);
+	});
+
 	it("reports a clone failure without detecting anything", async () => {
 		const { base } = await startTestApp({
 			...npmRepo,

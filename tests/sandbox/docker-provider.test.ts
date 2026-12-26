@@ -100,6 +100,7 @@ describe("DockerSandboxProvider", () => {
 			WorkingDir: string;
 			HostConfig: {
 				Memory: number;
+				MemorySwap: number;
 				NanoCpus: number;
 				Privileged: boolean;
 				AutoRemove: boolean;
@@ -108,6 +109,7 @@ describe("DockerSandboxProvider", () => {
 		expect(created.Image).toBe(DEVELOPMENT_SANDBOX.image);
 		expect(created.WorkingDir).toBe("/workspace");
 		expect(created.HostConfig.Memory).toBe(DEVELOPMENT_SANDBOX.memoryBytes);
+		expect(created.HostConfig.MemorySwap).toBe(DEVELOPMENT_SANDBOX.memoryBytes);
 		expect(created.HostConfig.NanoCpus).toBe(DEVELOPMENT_SANDBOX.cpus * 1e9);
 		expect(created.HostConfig.Privileged).toBe(false);
 		expect(created.HostConfig.AutoRemove).toBe(false);
