@@ -109,6 +109,7 @@ export class FakeSandboxProvider implements SandboxProvider {
 		for (const [prefix, output] of Object.entries(this.options.outputs ?? {})) {
 			if (command.startsWith(prefix)) return ok(output);
 		}
+		if (command === "du -sk .") return ok("1024\t.\n");
 		const head = command.match(/^head -c (\d+) -- (.+)$/);
 		if (head) {
 			const raw = (head[2] ?? "").trim();

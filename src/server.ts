@@ -1,17 +1,19 @@
 import { createApp } from "./api/app.js";
 import { createDefaultLlmClient } from "./engine/ai/client.js";
 import { createAnalysisEngine } from "./engine/engine.js";
+import { resourceLimitsFromEnv, resourceLimitsSummary } from "./jobs/limits.js";
 import { PREVIEW_PORTS } from "./jobs/preview.js";
 import { reconcilePersistedJobs } from "./jobs/recovery.js";
 import { createJobStoreFromEnv } from "./jobs/store-factory.js";
-import { DEVELOPMENT_SANDBOX } from "./sandbox/docker.js";
 import { createSandboxProviderFromEnv } from "./sandbox/select.js";
 import { createAccessControlFromEnv } from "./security/access-control.js";
 import { redactText } from "./security/redaction.js";
 
 const port = Number(process.env.PORT ?? 3000);
+const limits = resourceLimitsFromEnv(process.env);
 const { provider, kind: sandboxProviderKind } =
-	await createSandboxProviderFromEnv(process.env, PREVIEW_PORTS);
+	await createSandboxProviderFromEnv(process.env, PREVIEW_PORTS, limits);
+console.log(`resource limits: ${resourceLimitsSummary(limits)}`);
 console.log(
 	sandboxProviderKind === "modal"
 		? "sandbox provider: modal (VM runtime; isolation still requires F7.8 validation before production use)"
@@ -45,7 +47,8 @@ if (
 const engine = createAnalysisEngine({
 	store,
 	provider,
-	memoryLimitBytes: DEVELOPMENT_SANDBOX.memoryBytes,
+	memoryLimitBytes: limits.memoryMiB * 1024 * 1024,
+	limits,
 	preview: { publishedPorts: PREVIEW_PORTS },
 	llm: createDefaultLlmClient(),
 });

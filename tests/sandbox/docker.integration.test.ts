@@ -53,6 +53,37 @@ describe.skipIf(!enabled)("DockerSandboxProvider against Docker", () => {
 		} finally {
 			await provider.destroy(sandbox);
 		}
+		expect(await provider.destroyAll()).toBe(0);
+	}, 60_000);
+
+	it("enforces configured CPU and memory limits, hits OOM and cleans up", async () => {
+		const provider = new DockerSandboxProvider({
+			memoryBytes: 96 * 1024 * 1024,
+			cpus: 1,
+		});
+		const sandbox = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		try {
+			const cpuMax = await provider.exec(sandbox, "cat /sys/fs/cgroup/cpu.max");
+			expect(cpuMax.exitCode).toBe(0);
+			expect(cpuMax.stdout.trim()).toBe("100000 100000");
+			const memoryMax = await provider.exec(
+				sandbox,
+				"cat /sys/fs/cgroup/memory.max",
+			);
+			expect(Number(memoryMax.stdout.trim())).toBe(96 * 1024 * 1024);
+			const oom = await provider.exec(
+				sandbox,
+				`python3 -c "a=bytearray(200*1024*1024)"`,
+				{ timeoutMs: 20_000 },
+			);
+			expect(oom.exitCode).toBe(137);
+			expect(oom.stderr).toContain("Killed");
+		} finally {
+			await provider.destroy(sandbox);
+		}
+		expect(await provider.destroyAll()).toBe(0);
 	}, 60_000);
 
 	it("bounds large command output and notes truncation", async () => {

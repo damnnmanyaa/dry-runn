@@ -3,6 +3,10 @@ import {
 	createAnalysisEngine,
 	parseGitHubRepoUrl,
 } from "../../src/engine/engine.js";
+import {
+	DEFAULT_RESOURCE_LIMITS,
+	type ResourceLimits,
+} from "../../src/jobs/limits.js";
 import { InMemoryJobStore, JobNotFoundError } from "../../src/jobs/store.js";
 import { FakeSandboxProvider } from "../helpers/fake-provider.js";
 
@@ -13,9 +17,16 @@ const npmRepo = {
 	},
 };
 
-function engineWith(provider = new FakeSandboxProvider(npmRepo)) {
+function engineWith(
+	provider = new FakeSandboxProvider(npmRepo),
+	limits?: ResourceLimits,
+) {
 	const store = new InMemoryJobStore();
-	return { engine: createAnalysisEngine({ store, provider }), store, provider };
+	return {
+		engine: createAnalysisEngine({ store, provider, limits }),
+		store,
+		provider,
+	};
 }
 
 async function untilDone(
@@ -52,6 +63,101 @@ describe("analysis engine", () => {
 			["(no start or dev script detected)", "NOT_SUPPORTED"],
 		]);
 		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("uses configured step timeouts and reports custom timeout values", async () => {
+		const provider = new FakeSandboxProvider({
+			...npmRepo,
+			exitCodes: { "npm ci": 124 },
+		});
+		const limits: ResourceLimits = {
+			...DEFAULT_RESOURCE_LIMITS,
+			cloneTimeoutMs: 1_111,
+			installTimeoutMs: 2_222,
+			buildTimeoutMs: 3_333,
+		};
+		const { engine } = engineWith(provider, limits);
+		const job = engine.startJob("https://github.com/owner/repo");
+		const done = await untilDone(engine, job.id);
+		expect(done.outcome).toBe("TIMED_OUT");
+		expect(done.report?.summary).toContain("timed out after 2222 ms");
+		expect(
+			done.report?.executedCommands.map((step) => [step.phase, step.outcome]),
+		).toEqual([
+			["CLONING", "SUCCESS"],
+			["INSTALLING", "TIMED_OUT"],
+		]);
+		expect(
+			provider.execOptions.find((entry) =>
+				entry.command.startsWith("git clone"),
+			)?.timeoutMs,
+		).toBe(1_111);
+		expect(
+			provider.execOptions.find((entry) => entry.command === "npm ci")
+				?.timeoutMs,
+		).toBe(2_222);
+		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("uses the configured build timeout for build steps", async () => {
+		const provider = new FakeSandboxProvider(npmRepo);
+		const { engine } = engineWith(provider, {
+			...DEFAULT_RESOURCE_LIMITS,
+			buildTimeoutMs: 4_444,
+		});
+		const job = engine.startJob("https://github.com/owner/repo");
+		await untilDone(engine, job.id);
+		expect(
+			provider.execOptions.find((entry) => entry.command === "npm run build")
+				?.timeoutMs,
+		).toBe(4_444);
+	});
+
+	it("aborts oversized repository checkouts before install with LIMIT_REACHED and cleanup", async () => {
+		const provider = new FakeSandboxProvider({
+			...npmRepo,
+			outputs: { "du -sk": "2097152\t.\n" },
+		});
+		const { engine } = engineWith(provider, {
+			...DEFAULT_RESOURCE_LIMITS,
+			maxRepoCheckoutMiB: 1024,
+		});
+		const job = engine.startJob("https://github.com/owner/repo");
+		const done = await untilDone(engine, job.id);
+		expect(done.outcome).toBe("LIMIT_REACHED");
+		const reason =
+			"Repository checkout exceeded the 1024 MiB limit (2048 MiB measured).";
+		expect(done.report?.errors).toContain(reason);
+		expect(done.report?.summary).toBe(reason);
+		expect(
+			done.report?.executedCommands.map((step) => [step.phase, step.outcome]),
+		).toEqual([["CLONING", "SUCCESS"]]);
+		expect(
+			done.report?.logs.some((line) => line.includes("repository size:")),
+		).toBe(true);
+		expect(provider.execCalls.some((call) => call.startsWith("npm ci"))).toBe(
+			false,
+		);
+		expect(provider.liveCount()).toBe(0);
+	});
+
+	it("surfaces sandbox cleanup failure after a repository size limit hit", async () => {
+		const provider = new FakeSandboxProvider({
+			...npmRepo,
+			outputs: { "du -sk": "2097152\t.\n" },
+			failDestroy: true,
+		});
+		const { engine } = engineWith(provider, {
+			...DEFAULT_RESOURCE_LIMITS,
+			maxRepoCheckoutMiB: 1024,
+		});
+		const job = engine.startJob("https://github.com/owner/repo");
+		const done = await untilDone(engine, job.id);
+		expect(done.outcome).toBe("LIMIT_REACHED");
+		expect(done.report?.errors).toContain(
+			"sandbox cleanup failed: destroy failed",
+		);
+		expect(provider.liveCount()).toBe(1);
 	});
 
 	it("records the active network policy and failed setup outcome in logs", async () => {

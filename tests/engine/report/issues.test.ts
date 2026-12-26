@@ -345,6 +345,33 @@ describe("deriveReportIssues", () => {
 		expect(codes(limit.issues)).not.toContain("setup_ram_limit_hit");
 	});
 
+	it("reports repository checkout size limit as repo_size_limit, not a memory limit", () => {
+		const sizeError =
+			"Repository checkout exceeded the 1024 MiB limit (2048 MiB measured).";
+		const limited = mergeRepositoryReportV1(
+			baseReport(),
+			makeJob(
+				{
+					executedCommands: [
+						{
+							phase: "CLONING",
+							command: "git clone --depth 1 <repo>",
+							outcome: "SUCCESS",
+							exitCode: 0,
+						},
+					],
+					errors: [sizeError],
+				},
+				{ outcome: "LIMIT_REACHED" },
+			),
+		) as RepositoryReportV1;
+		expect(codes(limited.issues)).toContain("repo_size_limit");
+		expect(codes(limited.issues)).not.toContain("command_limit_hit");
+		expect(codes(limited.issues)).not.toContain("setup_error");
+		expect(limited.issues[0]?.message).toBe(sizeError);
+		expect(limited.issues[0]?.confirmed).toBe(true);
+	});
+
 	it("reports runtime startup, accessibility, non-published port and cleanup issues", () => {
 		const failed = mergeRepositoryReportV1(
 			baseReport(),

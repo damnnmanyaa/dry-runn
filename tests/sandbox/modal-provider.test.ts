@@ -1,5 +1,9 @@
 import { OutboundPolicy, OutboundRoute } from "modal";
 import { describe, expect, it } from "vitest";
+import {
+	RESOURCE_LIMIT_ENV,
+	ResourceLimitsConfigError,
+} from "../../src/jobs/limits.js";
 import { DockerSandboxProvider } from "../../src/sandbox/docker.js";
 import {
 	buildSdkOutboundPolicy,
@@ -305,6 +309,26 @@ describe("Modal Sandboxes provider contract", () => {
 		});
 		expect(policy).toBeInstanceOf(OutboundPolicy);
 		expect(() => policy._validate()).not.toThrow();
+	});
+
+	it("uses configured CPU, memory and sandbox lifetime limits at creation", async () => {
+		const client = fakeClient();
+		const provider = new ModalSandboxProvider({
+			client,
+			imageRef: "ghcr.io/example/dry-runn-sandbox:abc123",
+			cpu: 3,
+			memoryMiB: 2048,
+			timeoutMs: 120_000,
+			readyTimeoutMs: 100,
+		});
+		await provider.create({ repoUrl: "https://github.com/owner/repo" });
+		expect(client.createCalls[0]?.params).toMatchObject({
+			cpu: 3,
+			cpuLimit: 3,
+			memoryMiB: 2048,
+			memoryLimitMiB: 2048,
+			timeoutMs: 120_000,
+		});
 	});
 
 	it("terminates the sandbox if readiness fails and does not retain the handle", async () => {
@@ -645,6 +669,27 @@ describe("Modal provider config and selection", () => {
 				[NETWORK_POLICY_ENV]: "169.254.169.254",
 			}),
 		).toThrow(ModalConfigError);
+		const withLimits = modalProviderConfigFromEnv({
+			MODAL_TOKEN_ID: secretId,
+			MODAL_TOKEN_SECRET: secretKey,
+			DRY_RUNN_MODAL_IMAGE: "ghcr.io/example/sandbox:latest",
+			[RESOURCE_LIMIT_ENV.cpuCores]: "3",
+			[RESOURCE_LIMIT_ENV.memoryMiB]: "2048",
+			[RESOURCE_LIMIT_ENV.sandboxSeconds]: "1200",
+		});
+		expect(withLimits).toMatchObject({
+			cpu: 3,
+			memoryMiB: 2048,
+			timeoutMs: 1_200_000,
+		});
+		expect(() =>
+			modalProviderConfigFromEnv({
+				MODAL_TOKEN_ID: secretId,
+				MODAL_TOKEN_SECRET: secretKey,
+				DRY_RUNN_MODAL_IMAGE: "ghcr.io/example/sandbox:latest",
+				[RESOURCE_LIMIT_ENV.memoryMiB]: "0",
+			}),
+		).toThrow(ModalConfigError);
 	});
 
 	it("selects Docker by default and Modal only when explicitly configured", async () => {
@@ -663,6 +708,27 @@ describe("Modal provider config and selection", () => {
 		expect(docker.provider.networkPolicy?.description).toContain(
 			"not enforced",
 		);
+		const limitedDocker = await createSandboxProviderFromEnv(
+			{
+				[RESOURCE_LIMIT_ENV.cpuCores]: "3",
+				[RESOURCE_LIMIT_ENV.memoryMiB]: "2048",
+				[RESOURCE_LIMIT_ENV.cloneSeconds]: "30",
+				[RESOURCE_LIMIT_ENV.installSeconds]: "40",
+				[RESOURCE_LIMIT_ENV.buildSeconds]: "90",
+			},
+			[3000],
+		);
+		expect(limitedDocker.provider).toMatchObject({
+			cpus: 3,
+			memoryBytes: 2048 * 1024 * 1024,
+			timeoutMs: 90_000,
+		});
+		await expect(
+			createSandboxProviderFromEnv(
+				{ [RESOURCE_LIMIT_ENV.cpuCores]: "0" },
+				[3000],
+			),
+		).rejects.toBeInstanceOf(ResourceLimitsConfigError);
 
 		await expect(
 			createSandboxProviderFromEnv({}, [3000]),
