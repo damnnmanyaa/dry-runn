@@ -358,9 +358,18 @@ The evaluation compared Modal, E2B Cloud, Fly.io Machines and AWS Fargate agains
 
 **Tradeoffs:** Hard limits protect shared infrastructure and bound cost, but large repositories/builds can hit limits and stop early; limit hits are reported as failed/limit outcomes rather than partial success. Repository checkout size does not bound dependency/build disk use, and provider disk quotas remain a future capability if supported.
 
+## D25. Gate production execution claims on live security-boundary validation
+
+**Status:** Accepted (2026-12-26)
+
+**Decision:** Do not claim a production security boundary, public untrusted-code execution, or secure hosted preview until the F7.8 validation suite passes against the selected production provider (Modal VM runtime) on a real account. F7.8 delivers a threat model/checklist mapped to spec §12.1–§12.4, deterministic unit/API checks, a gated local-Docker security suite (development evidence only, never production validation), and a gated Modal security suite. When provider credentials/account/image are unavailable, gated checks are reported as **skipped/not validated** and production claims remain withheld; they are never inferred from vendor docs or local Docker. Any failed check or leftover resource is reported honestly and blocks the claim. F7.9 secure hosted preview cannot be presented as validated until this gate passes.
+
+**Tradeoffs:** The honest skipped status can look less complete than a green suite, but prevents presenting unverified vendor isolation, egress, limits or cleanup as production security. The validation harness can be reviewed and run immediately once credentials/image exist; local Docker checks still catch regressions in secrets, mounts, isolation semantics and cleanup.
+
 ## Open decisions requiring product input
 
 - **Provider:** Resolved — accepted D23 (Modal Sandboxes VM runtime; E2B fallback if live validation rules it out). Remaining operations inputs: test account/workspace ownership, budget/spend cap and live pricing/quota/region verification before any live run.
+- **Security boundary validation:** Harness/checklist implemented (F7.8), but production validation is **blocked on owner Modal account, credentials and pushed image**; local Docker evidence is development-only and production claims are withheld (D25). Live run must record outcomes before F7.9 production-preview validation.
 - **Abuse controls:** Resolved in D11/F7.6 — env-configured labeled Bearer keys (`DRY_RUNN_API_KEYS`), per-key defaults (2 concurrent jobs, 20 job starts/hour, 60 requests/min), global cap 5, admin-token drain-mode kill switch (`DRY_RUNN_ADMIN_TOKEN` / `/admin/kill-switch`). Remaining follow-ups: self-service issuance/persistent key registry (F7.5), recalibration from observed costs, optional forced-termination kill-switch mode, edge limits for public `/health` and `/status`.
 - **Network:** Resolved in accepted D12/F7.3 — baseline TLS/443 allowlist, validated `DRY_RUNN_NETWORK_EXTRA_HOSTS` for public mirrors, Modal TLS SNI routes with default deny, Docker development gap documented. Remaining follow-up: live Modal network validation once an account exists.
 - **Limits:** Resolved in accepted D24/F7.4 — defaults chosen after owner declined variant prompts: 2 CPU cores, 4096 MiB, 5m/10m/10m step caps, 60m Modal sandbox lifetime, 1 GiB repository checkout guard; all env-overridable. Sandbox disk quota is unsupported by Modal JS SDK/portable Docker and documented as a gap. Live Modal limit-hit validation remains pending an account/F7.8.
