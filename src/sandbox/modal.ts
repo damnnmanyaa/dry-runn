@@ -72,6 +72,10 @@ export interface ModalSandboxLike {
 	): Promise<ModalProcessLike>;
 	terminate(): Promise<void>;
 	waitUntilReady(timeoutMs?: number): Promise<void>;
+	createConnectToken(params?: {
+		port?: number;
+		userMetadata?: string;
+	}): Promise<{ url: string; token: string }>;
 	tunnels(timeoutMs?: number): Promise<Record<number, ModalTunnelLike>>;
 }
 
@@ -346,9 +350,6 @@ export class ModalSandboxProvider implements SandboxProvider {
 			outboundPolicy: modalOutboundPolicyDescriptor(this.outboundPolicy),
 			tags: { [MODAL_MANAGED_TAG]: "true" },
 		};
-		if (this.publishedPorts.length > 0) {
-			params.encryptedPorts = [...this.publishedPorts];
-		}
 		void input;
 		const sandbox = await this.client.sandboxes.create(app, image, params);
 		try {
@@ -484,14 +485,35 @@ export class ModalSandboxProvider implements SandboxProvider {
 
 	async exposePort(sandbox: SandboxHandle, port: number): Promise<ExposedPort> {
 		const target = this.require(sandbox);
-		const tunnels = await target.tunnels(this.tunnelTimeoutMs);
-		const tunnel = tunnels[port];
-		if (!tunnel) {
+		if (!this.publishedPorts.includes(port)) {
 			throw new Error(
-				`port ${port} is not exposed for sandbox ${sandbox.id}; pass it in publishedPorts when creating the provider`,
+				`port ${port} is not an enabled hosted preview port for sandbox ${sandbox.id}; pass it in publishedPorts when creating the provider`,
 			);
 		}
-		return { port, url: tunnel.url, expiresAt: null };
+		const credentials = await withTimeout(
+			target.createConnectToken({ port }),
+			this.tunnelTimeoutMs,
+			"Modal preview connect token",
+		);
+		if (!credentials?.url || !credentials.token) {
+			throw new Error("Modal preview connect token response was incomplete");
+		}
+		let base: URL;
+		try {
+			base = new URL(credentials.url);
+		} catch {
+			throw new Error("Modal preview connect token URL was invalid");
+		}
+		base.searchParams.delete("_modal_connect_token");
+		const safeUrl = base.toString();
+		const accessUrl = new URL(safeUrl);
+		accessUrl.searchParams.set("_modal_connect_token", credentials.token);
+		return {
+			port,
+			url: safeUrl,
+			accessUrl: accessUrl.toString(),
+			expiresAt: null,
+		};
 	}
 
 	async destroy(sandbox: SandboxHandle): Promise<void> {
@@ -635,6 +657,27 @@ function timedOutExec(
 		stderr: `${prefix}timed out after ${timeoutMs} ms\n`,
 		durationMs: Math.round(performance.now() - started),
 	};
+}
+
+async function withTimeout<T>(
+	promise: Promise<T>,
+	timeoutMs: number,
+	label: string,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`${label} timed out after ${timeoutMs} ms`)),
+					timeoutMs,
+				);
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
 
 function errorMessage(error: unknown): string {

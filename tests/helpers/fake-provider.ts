@@ -35,6 +35,7 @@ export interface FakeRepoOptions {
 	failDestroy?: boolean;
 	createDelayMs?: number;
 	networkPolicy?: NetworkPolicyInfo;
+	exposeAccessUrl?: string;
 }
 
 const ok = (stdout = ""): ExecResult => ({
@@ -226,7 +227,19 @@ export class FakeSandboxProvider implements SandboxProvider {
 		port: number,
 	): Promise<ExposedPort> {
 		this.exposeCalls.push(port);
-		return { port, url: `http://127.0.0.1:${port}`, expiresAt: null };
+		return {
+			port,
+			url: `http://127.0.0.1:${port}`,
+			...(this.options.exposeAccessUrl
+				? {
+						accessUrl: this.options.exposeAccessUrl.replaceAll(
+							"{port}",
+							String(port),
+						),
+					}
+				: {}),
+			expiresAt: null,
+		};
 	}
 
 	async destroy(sandbox: SandboxHandle): Promise<void> {

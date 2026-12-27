@@ -48,6 +48,13 @@ class FakeModalSandbox implements ModalSandboxLike {
 	readonly terminateCalls = 0;
 	terminated = false;
 	terminateError: Error | null = null;
+	readonly connectTokenCalls: {
+		port?: number;
+		userMetadata?: string;
+	}[] = [];
+	connectTokenResult: { url: string; token: string } | null = null;
+	connectTokenError: Error | null = null;
+	connectTokenDelayMs = 0;
 	tunnelsMap: Record<number, { url: string }> = {};
 	tunnelsError: Error | null = null;
 	lastTunnelTimeout: number | undefined;
@@ -88,6 +95,22 @@ class FakeModalSandbox implements ModalSandboxLike {
 	async waitUntilReady(): Promise<void> {
 		this.waitReadyCalls += 1;
 		if (this.waitReadyError) throw this.waitReadyError;
+	}
+
+	async createConnectToken(params?: { port?: number; userMetadata?: string }) {
+		this.connectTokenCalls.push(params ?? {});
+		if (this.connectTokenDelayMs > 0) {
+			await new Promise((resolve) =>
+				setTimeout(resolve, this.connectTokenDelayMs),
+			);
+		}
+		if (this.connectTokenError) throw this.connectTokenError;
+		return (
+			this.connectTokenResult ?? {
+				url: `https://${params?.port ?? 8080}-abc.modal.host`,
+				token: "modal-connect-opaque-token-123",
+			}
+		);
 	}
 
 	async tunnels(timeoutMs?: number) {
@@ -203,7 +226,7 @@ function fakeClient(): FakeModalClient {
 }
 
 describe("Modal Sandboxes provider contract", () => {
-	it("creates VM sandboxes from the configured registry image with limits, workdir, tunnels and tags only", async () => {
+	it("creates VM sandboxes from the configured registry image with limits, workdir, policy and tags only", async () => {
 		const client = fakeClient();
 		const provider = providerWith(client);
 		const handle = await provider.create({
@@ -231,7 +254,6 @@ describe("Modal Sandboxes provider contract", () => {
 			memoryLimitMiB: 4096,
 			timeoutMs: MODAL_DEFAULTS.timeoutMs,
 			workdir: "/workspace",
-			encryptedPorts: [3000, 5173],
 			outboundPolicy: modalOutboundPolicyDescriptor(buildNetworkPolicy()),
 			tags: { [MODAL_MANAGED_TAG]: "true" },
 		});
@@ -252,6 +274,7 @@ describe("Modal Sandboxes provider contract", () => {
 		expect(params).not.toHaveProperty("blockNetwork");
 		expect(params).not.toHaveProperty("outboundCidrAllowlist");
 		expect(params).not.toHaveProperty("outboundDomainAllowlist");
+		expect(params).not.toHaveProperty("encryptedPorts");
 		expect(params).not.toHaveProperty("unencryptedPorts");
 		expect(params).not.toHaveProperty("h2Ports");
 		expect(params).not.toHaveProperty("inboundCidrAllowlist");
@@ -519,34 +542,77 @@ describe("Modal Sandboxes provider contract", () => {
 		);
 	});
 
-	it("exposes only configured ports via Provider tunnels", async () => {
+	it("issues Modal Connect Token access URLs only for configured preview ports", async () => {
 		const client = fakeClient();
-		client.nextCreate = () => {
-			const sandbox = new FakeModalSandbox("sb-ports");
-			sandbox.tunnelsMap = {
-				3000: { url: "https://3000-abc.modal.host" },
-			};
-			return sandbox;
-		};
-		const provider = providerWith(client);
+		const provider = providerWith(client, { publishedPorts: [3000] });
 		const handle = await provider.create({
 			repoUrl: "https://github.com/owner/repo",
 		});
-		expect(await provider.exposePort(handle, 3000)).toEqual({
+		const exposed = await provider.exposePort(handle, 3000);
+		expect(exposed).toEqual({
 			port: 3000,
-			url: "https://3000-abc.modal.host",
+			url: "https://3000-abc.modal.host/",
+			accessUrl:
+				"https://3000-abc.modal.host/?_modal_connect_token=modal-connect-opaque-token-123",
 			expiresAt: null,
 		});
-		expect(client.created[0]?.lastTunnelTimeout).toBe(25);
+		expect(exposed.url).not.toContain("modal-connect-opaque-token-123");
+		expect(createdSandbox(client).connectTokenCalls).toEqual([{ port: 3000 }]);
+		expect(createdSandbox(client).lastTunnelTimeout).toBeUndefined();
 		await expect(provider.exposePort(handle, 8080)).rejects.toThrow(
-			"not exposed",
+			"not an enabled hosted preview port",
 		);
-		createdSandbox(client).tunnelsError = new Error("tunnel unavailable");
+		expect(createdSandbox(client).connectTokenCalls).toHaveLength(1);
+
+		createdSandbox(client).connectTokenResult = {
+			url: "https://3000-abc.modal.host/?_modal_connect_token=ignored",
+			token: "fresh token/with+marks",
+		};
+		const tokenized = await provider.exposePort(handle, 3000);
+		expect(tokenized.url).toBe("https://3000-abc.modal.host/");
+		expect(tokenized.accessUrl).toBe(
+			"https://3000-abc.modal.host/?_modal_connect_token=fresh+token%2Fwith%2Bmarks",
+		);
+
+		createdSandbox(client).connectTokenError = new Error("token unavailable");
 		await expect(provider.exposePort(handle, 3000)).rejects.toThrow(
-			"tunnel unavailable",
+			"token unavailable",
 		);
 		await expect(provider.exposePort({ id: "missing" }, 3000)).rejects.toThrow(
 			"unknown sandbox",
+		);
+	});
+
+	it("times out connect-token creation and reports an invalid URL", async () => {
+		const client = fakeClient();
+		const provider = new ModalSandboxProvider({
+			client,
+			imageRef: "ghcr.io/example/dry-runn-sandbox:abc123",
+			publishedPorts: [3000],
+			tunnelTimeoutMs: 20,
+			readyTimeoutMs: 100,
+		});
+		const handle = await provider.create({
+			repoUrl: "https://github.com/owner/repo",
+		});
+		createdSandbox(client).connectTokenDelayMs = 100;
+		await expect(provider.exposePort(handle, 3000)).rejects.toThrow(
+			/timed out after 20 ms/,
+		);
+		createdSandbox(client).connectTokenDelayMs = 0;
+		createdSandbox(client).connectTokenResult = {
+			url: "not a url",
+			token: "token",
+		};
+		await expect(provider.exposePort(handle, 3000)).rejects.toThrow(
+			"URL was invalid",
+		);
+		createdSandbox(client).connectTokenResult = {
+			url: "https://3000-abc.modal.host",
+			token: "",
+		};
+		await expect(provider.exposePort(handle, 3000)).rejects.toThrow(
+			"incomplete",
 		);
 	});
 

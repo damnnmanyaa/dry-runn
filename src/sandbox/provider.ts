@@ -37,6 +37,7 @@ export type MemoryMeasurementMethod = "cgroup_v2_memory_peak" | "sampling_1s";
 export interface ExposedPort {
 	port: number;
 	url: string;
+	accessUrl?: string;
 	expiresAt: string | null;
 }
 
