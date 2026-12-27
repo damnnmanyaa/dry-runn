@@ -276,6 +276,12 @@ Maximum request body 64 KB. Over the limit → 413.
 - Limit outcomes: step timeout exit 124 → command `TIMED_OUT` and job `TIMED_OUT` (`command_timed_out` issue); memory OOM exit 137 → job `LIMIT_REACHED` (`command_limit_hit`; RAM peak `limitHit:true`, `reliable:false`); oversized checkout → job `LIMIT_REACHED`, `errors[]` reason, `repo_size_limit` issue, and no install/build. Limit-hit paths destroy the sandbox; cleanup failures appear in cleanup records/report errors. No new routes or payload fields; outcomes/issues are in existing job/report/schema fields.
 - Gaps: no configurable sandbox build/install disk quota is exposed by the Modal JS SDK or portable Docker (only the repository checkout guard is enforced); local Docker has no autonomous sandbox wall-clock lifetime beyond step timeouts and the 25-minute preview expiry, while Modal enforces the hard sandbox lifetime. Live Modal limit-hit tests are gated and skipped without credentials; no production-isolation claim until F7.8.
 
+### 3.10 Security boundary validation — E7 (F7.8 harness; production validation blocked)
+
+- No HTTP route, request/response or schema changes. F7.8 adds `docs/security-boundary-validation.md` (threat model + spec §12.1–§12.4 requirement-to-check matrix), deterministic unit/API evidence, a gated local-Docker security suite (development-only, not production validation) and a gated Modal security suite.
+- Current result (2026-12-26): local Docker security checks **2/2 passed** (0 leftovers) and gated Docker limits/cleanup **13/1 skipped** (network-dependent `is-odd` excluded); Modal live/security checks **4 skipped** (no account/credentials/image). **Production boundary NOT validated; production claims withheld** (accepted D25). Skipped checks are reported explicitly and never counted as passing.
+- Residual risks/limitations and the exact live validation commands are recorded in `docs/security-boundary-validation.md`; F7.9 secure hosted preview claims remain gated on passing production validation.
+
 ## 4. Adapter responsibilities
 
 | Operation | Web app | MCP tool | API call |
@@ -345,6 +351,7 @@ Error body: `{"error": string}` always; an optional `code` may be added later fo
 | Modal VM runtime provider + explicit provider selection (D23 accepted; VM runtime, registry image, encrypted preview tunnels, tagged cleanup, fake contract tests, gated live smoke) | F7.2 (implemented) | Local Docker remains development-only; no live account/live validation yet; preview boundary remains F7.8/F7.9; documented in §3.8 and `docs/architecture.md` |
 | Network policy and restrictions (D12 accepted; TLS/443 baseline + validated extra-host env, Modal Outbound Policy default deny, policy log, destination/IP/reserved/DNS/redirect checks, Docker documented gap) | F7.3 (implemented) | Outbound enforcement is Modal-only; local Docker gap documented; TLS SNI domain-fronting caveat and live network tests pending F7.8/account; documented in §3.8 and `docs/architecture.md` |
 | Configurable CPU, memory, step/sandbox time and repository-checkout limits (D24 accepted; hard CPU/memory/no-swap, env overrides, `LIMIT_REACHED`/`TIMED_OUT`/`repo_size_limit`, cleanup; gated Docker CPU/memory/time tests) | F7.4 (implemented) | Defaults adopted after owner declined variant prompts; provider disk quota unsupported/documented; local Docker no autonomous sandbox lifetime; live Modal limit tests skipped |
+| Security boundary validation (threat model/spec §12 matrix, gated Docker security suite passed separately, gated Modal security suite skipped without account, no production claim) | F7.8 (harness/checklist implemented; production validation blocked) | D25 gate: production/untrusted-execution/F7.9 validation withheld until Modal live suite passes on a real account; documented in §3.10 and `docs/security-boundary-validation.md` |
 | Public preview policy | E7 | Depends on D9/D14 decisions |
 
 ## Out of scope

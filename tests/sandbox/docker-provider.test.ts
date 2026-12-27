@@ -98,12 +98,15 @@ describe("DockerSandboxProvider", () => {
 		const created = recorded.created[0] as {
 			Image: string;
 			WorkingDir: string;
+			Env?: string[];
 			HostConfig: {
 				Memory: number;
 				MemorySwap: number;
 				NanoCpus: number;
 				Privileged: boolean;
 				AutoRemove: boolean;
+				NetworkMode: string;
+				Binds?: string[];
 			};
 		};
 		expect(created.Image).toBe(DEVELOPMENT_SANDBOX.image);
@@ -113,6 +116,9 @@ describe("DockerSandboxProvider", () => {
 		expect(created.HostConfig.NanoCpus).toBe(DEVELOPMENT_SANDBOX.cpus * 1e9);
 		expect(created.HostConfig.Privileged).toBe(false);
 		expect(created.HostConfig.AutoRemove).toBe(false);
+		expect(created.HostConfig.NetworkMode).toBe("bridge");
+		expect(created.HostConfig).not.toHaveProperty("Binds");
+		expect(created).not.toHaveProperty("Env");
 	});
 
 	it("publishes preview ports on loopback only", async () => {
