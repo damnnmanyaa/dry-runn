@@ -213,6 +213,18 @@ describe("analysis engine", () => {
 		expect(() => engine.getJob("missing")).toThrow(JobNotFoundError);
 	});
 
+	it("reports hosted preview mode only when configured", async () => {
+		const { engine } = engineWith();
+		expect((await engine.getStatus()).preview).toBe("local_only");
+		const store = new InMemoryJobStore();
+		const hostedEngine = createAnalysisEngine({
+			store,
+			provider: new FakeSandboxProvider(npmRepo),
+			previewMode: "hosted",
+		});
+		expect((await hostedEngine.getStatus()).preview).toBe("hosted");
+	});
+
 	it("reports sandbox availability from the provider", async () => {
 		const up = engineWith();
 		expect((await up.engine.getStatus()).sandbox).toBe("available");

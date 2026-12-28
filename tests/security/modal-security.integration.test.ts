@@ -71,9 +71,12 @@ describe.skipIf(!live)(
 					`nohup node -e ${JSON.stringify("require('http').createServer((q, s) => s.end('modal-job-a-preview')).listen(3000)")} >/tmp/boundary-a.log 2>&1 &`,
 				);
 				let previewUrl = "";
+				let basePreviewUrl = "";
 				for (let attempt = 0; attempt < 30; attempt += 1) {
 					try {
-						previewUrl = (await provider.exposePort(a, 3000)).url;
+						const exposed = await provider.exposePort(a, 3000);
+						basePreviewUrl = exposed.url;
+						previewUrl = exposed.accessUrl ?? exposed.url;
 						const response = await fetch(previewUrl, {
 							signal: AbortSignal.timeout(2_000),
 						});
@@ -83,10 +86,15 @@ describe.skipIf(!live)(
 					}
 				}
 				expect(previewUrl).not.toBe("");
+				expect(basePreviewUrl).not.toBe("");
 				const hostPreview = await fetch(previewUrl, {
 					signal: AbortSignal.timeout(10_000),
 				});
 				expect(await hostPreview.text()).toBe("modal-job-a-preview");
+				const baseWithoutToken = await fetch(basePreviewUrl, {
+					signal: AbortSignal.timeout(10_000),
+				});
+				expect(await baseWithoutToken.text()).not.toBe("modal-job-a-preview");
 
 				// Job B's outbound allowlist does not include the provider tunnel host, so it must not reach job A's preview.
 				const crossPreview = await provider.exec(

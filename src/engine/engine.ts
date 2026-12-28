@@ -9,6 +9,7 @@ import { boundedLogTail } from "../jobs/logs.js";
 import {
 	cleanupLogLine,
 	PREVIEW_LIFETIME_MINUTES,
+	type PreviewAccess,
 	type PreviewOptions,
 	schedulePreviewExpiry,
 	shutdownRuntimeApplication,
@@ -54,6 +55,7 @@ export interface EngineDependencies {
 	memoryLimitBytes?: number;
 	limits?: ResourceLimits;
 	preview?: PreviewOptions;
+	previewMode?: "local_only" | "hosted";
 	llm?: LlmClient | null;
 }
 
@@ -97,7 +99,7 @@ export function parseGitHubRepoUrl(repoUrl: string): {
 export interface ServiceStatus {
 	service: "ok";
 	sandbox: "available" | "unavailable";
-	preview: "local_only";
+	preview: "local_only" | "hosted";
 	version: string;
 }
 
@@ -107,15 +109,17 @@ export interface AnalysisEngine {
 	listJobs(): Job[];
 	deleteJob(id: JobId): boolean;
 	getReport(id: JobId): RepositoryReportV1 | null;
+	getPreviewAccess(id: JobId): PreviewAccess | null;
 	getStatus(): Promise<ServiceStatus>;
 }
 
 export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
+	const previewAccess = new Map<JobId, PreviewAccess>();
 	return {
 		startJob(repoUrl: string, options?: { owner?: string }): Job {
 			parseGitHubRepoUrl(repoUrl);
 			const job = deps.store.create({ repoUrl, owner: options?.owner });
-			void runJob(deps, job.id);
+			void runJob(deps, job.id, previewAccess);
 			return job;
 		},
 		getJob(id: JobId): Job {
@@ -135,6 +139,25 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 				deps.store.getAiResult(id),
 			);
 		},
+		getPreviewAccess(id: JobId): PreviewAccess | null {
+			const entry = previewAccess.get(id);
+			if (!entry) return null;
+			if (entry.expiresAt && Date.parse(entry.expiresAt) <= Date.now()) {
+				previewAccess.delete(id);
+				return null;
+			}
+			try {
+				const job = deps.store.get(id);
+				if (job.lifecycle !== "DONE" || !job.report?.preview) {
+					previewAccess.delete(id);
+					return null;
+				}
+			} catch {
+				previewAccess.delete(id);
+				return null;
+			}
+			return { ...entry };
+		},
 		async getStatus(): Promise<ServiceStatus> {
 			let sandbox: ServiceStatus["sandbox"] = "unavailable";
 			try {
@@ -145,14 +168,18 @@ export function createAnalysisEngine(deps: EngineDependencies): AnalysisEngine {
 			return {
 				service: "ok",
 				sandbox,
-				preview: "local_only",
+				preview: deps.previewMode ?? "local_only",
 				version: APP_VERSION,
 			};
 		},
 	};
 }
 
-async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
+async function runJob(
+	services: EngineDependencies,
+	id: JobId,
+	previewAccess?: Map<JobId, PreviewAccess>,
+): Promise<void> {
 	const { store, provider } = services;
 	const limits = services.limits ?? DEFAULT_RESOURCE_LIMITS;
 	const repoUrl = store.get(id).repoUrl;
@@ -652,6 +679,9 @@ async function runJob(services: EngineDependencies, id: JobId): Promise<void> {
 			exitCode: result.exitCode,
 		});
 		if (result.preview) {
+			if (result.previewAccess) {
+				previewAccess?.set(id, result.previewAccess);
+			}
 			const handle = sandbox;
 			sandbox = undefined;
 			await finish("SUCCESS", {

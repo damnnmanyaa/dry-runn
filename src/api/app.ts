@@ -7,7 +7,8 @@ import {
 } from "node:http";
 import { type AnalysisEngine, parseGitHubRepoUrl } from "../engine/engine.js";
 import { JobNotFoundError } from "../jobs/store.js";
-import type { Job } from "../jobs/types.js";
+import type { Job, JobReport } from "../jobs/types.js";
+import type { RepositoryReportV1 } from "../report/schema.js";
 import type { AccessControl } from "../security/access-control.js";
 import { redactText, redactValue } from "../security/redaction.js";
 
@@ -146,7 +147,10 @@ export function createApp(deps: AppDependencies): Server {
 				segments.length === 2 &&
 				segments[0] === "jobs"
 			) {
-				return send(res, 200, ownedJob(segments[1] ?? ""));
+				const job = ownedJob(segments[1] ?? "");
+				const access = engine.getPreviewAccess(job.id);
+				const redacted = applyPreviewAccessToJob(redactValue(job), access);
+				return sendPrepared(res, 200, redacted);
 			}
 			if (
 				req.method === "DELETE" &&
@@ -189,11 +193,17 @@ export function createApp(deps: AppDependencies): Server {
 				segments[0] === "jobs" &&
 				segments[2] === "result"
 			) {
-				const job = ownedJob(segments[1] ?? "");
+				const id = segments[1] ?? "";
+				const job = ownedJob(id);
 				if (job.lifecycle !== "DONE" || !job.report) {
 					return send(res, 404, { error: "result not ready" });
 				}
-				return send(res, 200, job.report);
+				const access = engine.getPreviewAccess(id);
+				const redacted = applyPreviewAccessToLegacyReport(
+					redactValue(job.report),
+					access,
+				);
+				return sendPrepared(res, 200, redacted);
 			}
 			if (
 				req.method === "GET" &&
@@ -210,7 +220,31 @@ export function createApp(deps: AppDependencies): Server {
 				) {
 					return send(res, 404, { error: "report not ready" });
 				}
-				return send(res, 200, report);
+				const access = engine.getPreviewAccess(id);
+				const redacted = applyPreviewAccessToV1Report(
+					redactValue(report),
+					access,
+				);
+				return sendPrepared(res, 200, redacted);
+			}
+			if (
+				req.method === "GET" &&
+				segments.length === 3 &&
+				segments[0] === "jobs" &&
+				segments[2] === "preview-access"
+			) {
+				const id = segments[1] ?? "";
+				ownedJob(id);
+				const access = engine.getPreviewAccess(id);
+				if (!access) {
+					return send(res, 404, { error: "preview access not available" });
+				}
+				return sendPrepared(
+					res,
+					200,
+					{ url: access.url, expiresAt: access.expiresAt },
+					{ "cache-control": "no-store" },
+				);
 			}
 			return send(res, 404, { error: "not found" });
 		} catch (error) {
@@ -250,7 +284,9 @@ function streamJobEvents(
 		const key = `${job.lifecycle}|${job.outcome ?? ""}|${job.updatedAt}|${job.report?.executedCommands.length ?? 0}`;
 		if (key === lastStatusKey) return;
 		lastStatusKey = key;
-		send("status", job);
+		const access = engine.getPreviewAccess(id);
+		const redacted = applyPreviewAccessToJob(redactValue(job), access);
+		res.write(`event: status\ndata: ${JSON.stringify(redacted)}\n\n`);
 	};
 
 	const emitLogs = (logs: string[]): void => {
@@ -314,6 +350,46 @@ function send(
 	body: unknown,
 	headers: Record<string, string> = {},
 ): void {
+	sendPrepared(res, status, redactValue(body), headers);
+}
+
+function sendPrepared(
+	res: ServerResponse,
+	status: number,
+	body: unknown,
+	headers: Record<string, string> = {},
+): void {
 	res.writeHead(status, { "content-type": "application/json", ...headers });
-	res.end(JSON.stringify(redactValue(body)));
+	res.end(JSON.stringify(body));
+}
+
+interface PreviewAccessTarget {
+	url: string;
+	expiresAt: string | null;
+}
+
+function applyPreviewAccessToJob(
+	job: Job,
+	access: PreviewAccessTarget | null,
+): Job {
+	if (access && job.report?.preview) {
+		job.report.preview.url = access.url;
+	}
+	return job;
+}
+
+function applyPreviewAccessToLegacyReport(
+	report: JobReport,
+	access: PreviewAccessTarget | null,
+): JobReport {
+	if (access && report.preview) report.preview.url = access.url;
+	return report;
+}
+
+function applyPreviewAccessToV1Report(
+	report: RepositoryReportV1,
+	access: PreviewAccessTarget | null,
+): RepositoryReportV1 {
+	if (access && report.preview?.value) report.preview.value.url = access.url;
+	return report;
 }

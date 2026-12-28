@@ -1161,6 +1161,91 @@ describe("API", () => {
 		expect(provider.exposeCalls).toEqual([]);
 	});
 
+	it("delivers hosted preview access only to the owner and never persists or logs the token", async () => {
+		const secret = "sk-1234567890abcdefghij";
+		const token = "hosted-preview-capability-token-f7f9-do-not-store";
+		const accessUrl = `https://3000-preview.w.modal.host/?_modal_connect_token=${token}`;
+		const { base, provider, store } = await startTestApp(
+			{
+				...npmRepo,
+				procNetTcp: procNet(3000),
+				outputs: { "npm ci": `secret ${secret}\n` },
+				exposeAccessUrl: accessUrl,
+			},
+			{
+				probe: async (url: string) => url === accessUrl,
+				readyTimeoutMs: 1_000,
+				lifetimeMs: 1_500,
+			},
+			null,
+			{ apiKeys: { test: TEST_API_KEY, other: "other-api-key" } },
+		);
+		const started = await submit(base);
+		await waitForDone(base, started.id);
+
+		const job = (await (
+			await authedFetch(`${base}/jobs/${started.id}`)
+		).json()) as Job;
+		expect(job.report?.preview?.url).toBe(accessUrl);
+		const legacy = await result(base, started.id);
+		expect(legacy.preview?.url).toBe(accessUrl);
+		expect(JSON.stringify(legacy)).not.toContain(secret);
+
+		const reportResponse = await authedFetch(
+			`${base}/jobs/${started.id}/report`,
+		);
+		expect(reportResponse.status).toBe(200);
+		const report = (await reportResponse.json()) as RepositoryReportV1;
+		expect(validateReport(report)).toEqual([]);
+		expect(auditReportEvidence(report)).toEqual([]);
+		expect(report.preview.value?.url).toBe(accessUrl);
+		expect(JSON.stringify(report)).not.toContain(secret);
+		expect(JSON.stringify(report)).toContain("[redacted]");
+
+		const accessResponse = await authedFetch(
+			`${base}/jobs/${started.id}/preview-access`,
+		);
+		expect(accessResponse.status).toBe(200);
+		expect(accessResponse.headers.get("cache-control")).toBe("no-store");
+		expect(await accessResponse.json()).toEqual({
+			url: accessUrl,
+			expiresAt: expect.any(String),
+		});
+
+		const otherAccess = await fetch(
+			`${base}/jobs/${started.id}/preview-access`,
+			{ headers: { authorization: "Bearer other-api-key" } },
+		);
+		expect(otherAccess.status).toBe(404);
+		const otherReport = await fetch(`${base}/jobs/${started.id}/report`, {
+			headers: { authorization: "Bearer other-api-key" },
+		});
+		expect(otherReport.status).toBe(404);
+		const anonymous = await fetch(`${base}/jobs/${started.id}/preview-access`);
+		expect(anonymous.status).toBe(401);
+
+		// Token must never exist in persisted jobs or reports; API overlays it only for the owner.
+		expect(JSON.stringify(store.get(started.id))).not.toContain(token);
+		expect(JSON.stringify(store.getReportV1(started.id))).not.toContain(token);
+		expect(
+			provider.execCalls.some(
+				(call) => call.includes(token) || call.includes(secret),
+			),
+		).toBe(false);
+
+		await new Promise((resolve) => setTimeout(resolve, 1_700));
+		const expiredAccess = await authedFetch(
+			`${base}/jobs/${started.id}/preview-access`,
+		);
+		expect(expiredAccess.status).toBe(404);
+		const expiredReport = (await (
+			await authedFetch(`${base}/jobs/${started.id}/report`)
+		).json()) as RepositoryReportV1;
+		expect(expiredReport.preview.status).toBe("unavailable");
+		expect(JSON.stringify(expiredReport)).not.toContain(token);
+		expect(provider.liveCount()).toBe(0);
+	});
+
 	it("reports startup SUCCESS with not_accessible for a non-HTTP listener", async () => {
 		const { base } = await startTestApp(
 			{ ...npmRepo, procNetTcp: procNet(3000) },

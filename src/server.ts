@@ -2,18 +2,41 @@ import { createApp } from "./api/app.js";
 import { createDefaultLlmClient } from "./engine/ai/client.js";
 import { createAnalysisEngine } from "./engine/engine.js";
 import { resourceLimitsFromEnv, resourceLimitsSummary } from "./jobs/limits.js";
-import { PREVIEW_PORTS } from "./jobs/preview.js";
+import {
+	hostedPreviewEnabledFromEnv,
+	previewLifetimeMinutesFromEnv,
+	previewPublishedPorts,
+} from "./jobs/preview-config.js";
 import { reconcilePersistedJobs } from "./jobs/recovery.js";
 import { createJobStoreFromEnv } from "./jobs/store-factory.js";
-import { createSandboxProviderFromEnv } from "./sandbox/select.js";
+import {
+	createSandboxProviderFromEnv,
+	sandboxProviderKindFromEnv,
+} from "./sandbox/select.js";
 import { createAccessControlFromEnv } from "./security/access-control.js";
 import { redactText } from "./security/redaction.js";
 
 const port = Number(process.env.PORT ?? 3000);
 const limits = resourceLimitsFromEnv(process.env);
+const providerKind = sandboxProviderKindFromEnv(process.env);
+const hostedPreviewEnabled = hostedPreviewEnabledFromEnv(process.env);
+const previewLifetimeMinutes = previewLifetimeMinutesFromEnv(process.env);
+const previewPorts = previewPublishedPorts(providerKind, hostedPreviewEnabled);
 const { provider, kind: sandboxProviderKind } =
-	await createSandboxProviderFromEnv(process.env, PREVIEW_PORTS, limits);
+	await createSandboxProviderFromEnv(process.env, previewPorts, limits);
+const previewMode =
+	sandboxProviderKind === "modal" && hostedPreviewEnabled
+		? "hosted"
+		: "local_only";
 console.log(`resource limits: ${resourceLimitsSummary(limits)}`);
+console.log(
+	`preview mode: ${previewMode}; lifetime ${previewLifetimeMinutes} minutes`,
+);
+if (sandboxProviderKind === "modal" && !hostedPreviewEnabled) {
+	console.log(
+		"hosted previews disabled: set DRY_RUNN_HOSTED_PREVIEW=1 to opt in (F7.8 Modal live validation is still required before any production preview claim)",
+	);
+}
 console.log(
 	sandboxProviderKind === "modal"
 		? "sandbox provider: modal (VM runtime; isolation still requires F7.8 validation before production use)"
@@ -49,7 +72,11 @@ const engine = createAnalysisEngine({
 	provider,
 	memoryLimitBytes: limits.memoryMiB * 1024 * 1024,
 	limits,
-	preview: { publishedPorts: PREVIEW_PORTS },
+	preview: {
+		publishedPorts: previewPorts,
+		lifetimeMs: previewLifetimeMinutes * 60_000,
+	},
+	previewMode,
 	llm: createDefaultLlmClient(),
 });
 const purgeTimer = setInterval(() => {

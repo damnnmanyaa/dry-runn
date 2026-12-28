@@ -53,8 +53,14 @@ export type RuntimeStartupOutcome = Extract<
 	"SUCCESS" | "FAILED" | "TIMED_OUT"
 >;
 
+export interface PreviewAccess {
+	url: string;
+	expiresAt: string | null;
+}
+
 export interface RuntimeStartResult {
 	preview: PreviewInfo | null;
+	previewAccess?: PreviewAccess | null;
 	startup: RuntimeStartupOutcome;
 	reason: string | null;
 	durationMs: number;
@@ -141,18 +147,23 @@ export async function startRuntimeApplication(
 		}
 
 		for (const port of candidates) {
-			let url: string;
+			let exposed: Awaited<ReturnType<SandboxProvider["exposePort"]>>;
 			try {
-				url = (await provider.exposePort(sandbox, port)).url;
+				exposed = await provider.exposePort(sandbox, port);
 			} catch {
 				continue;
 			}
-			if (await probe(url)) {
+			const probeUrl = exposed.accessUrl ?? exposed.url;
+			if (await probe(probeUrl)) {
+				const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
 				return finish({
 					preview: {
-						url,
-						expiresAt: new Date(Date.now() + lifetimeMs).toISOString(),
+						url: exposed.url,
+						expiresAt,
 					},
+					previewAccess: exposed.accessUrl
+						? { url: exposed.accessUrl, expiresAt }
+						: null,
 					startup: "SUCCESS",
 					reason: null,
 					exitCode: null,
@@ -160,7 +171,7 @@ export async function startRuntimeApplication(
 						port,
 						status: "accessible",
 						reason: fallbackReason,
-						url,
+						url: exposed.url,
 					},
 				});
 			}
